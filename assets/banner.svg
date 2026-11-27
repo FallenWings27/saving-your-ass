@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="Saving Your Ass 品牌横幅：Powered by Mirai Engine，给全权限 AI 套上四道缰绳">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#15161c"/>
+      <stop offset="0.58" stop-color="#191a26"/>
+      <stop offset="1" stop-color="#1d182b"/>
+    </linearGradient>
+    <linearGradient id="brand-grad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#6a5cff"/>
+      <stop offset="0.52" stop-color="#b05cff"/>
+      <stop offset="1" stop-color="#ff7a59"/>
+    </linearGradient>
+    <linearGradient id="rein" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#6a5cff"/>
+      <stop offset="0.5" stop-color="#2fc6c0"/>
+      <stop offset="1" stop-color="#6ee7a8"/>
+    </linearGradient>
+    <linearGradient id="star-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff7a59"/>
+      <stop offset="0.55" stop-color="#b05cff"/>
+      <stop offset="1" stop-color="#6a5cff"/>
+    </linearGradient>
+    <radialGradient id="glow-purple" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#6a5cff" stop-opacity="0.26"/>
+      <stop offset="0.6" stop-color="#b05cff" stop-opacity="0.1"/>
+      <stop offset="1" stop-color="#6a5cff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-coral" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ff7a59" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#ff7a59" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-teal" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#2fc6c0" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#2fc6c0" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="320" fill="url(#bg)"/>
+  <circle cx="960" cy="88" r="260" fill="url(#glow-purple)"/>
+  <circle cx="1070" cy="70" r="150" fill="url(#glow-coral)"/>
+  <circle cx="210" cy="240" r="200" fill="url(#glow-teal)"/>
+  <g fill="none" stroke="#39414b" stroke-width="1" opacity="0.32">
+    <path d="M0 64H1200M0 128H1200M0 192H1200M0 256H1200"/>
+    <path d="M120 0V320M360 0V320M600 0V320M840 0V320M1080 0V320"/>
+  </g>
+  <g fill="none" opacity="0.5">
+    <path d="M770 150 C855 48, 1025 22, 1134 94" stroke="url(#brand-grad)" stroke-width="2.2"/>
+    <path d="M812 172 C906 96, 1052 80, 1168 126" stroke="url(#rein)" stroke-width="1.4" stroke-dasharray="4 6"/>
+  </g>
+  <g transform="translate(72,62)">
+    <path d="M36 4 64 14v21c0 17-11.8 30-28 37.5C19.8 65 8 52 8 35V14Z" fill="#15161c" stroke="url(#rein)" stroke-width="2.6" stroke-linejoin="round"/>
+    <path d="M19.5 48c5.6 6.8 11.1 10.2 16.5 10.2S46.9 54.8 52.5 48" fill="none" stroke="url(#rein)" stroke-width="2.4" stroke-linecap="round"/>
+    <path d="M36 16.5 39.4 28.4 51.3 31.8 39.4 35.2 36 47.1 32.6 35.2 20.7 31.8 32.6 28.4Z" fill="url(#star-grad)"/>
+    <circle cx="36" cy="31.8" r="2.3" fill="#f7f5f1"/>
+    <circle cx="36" cy="58.2" r="2.4" fill="#2fc6c0"/>
+  </g>
+  <g font-family="'Segoe UI', system-ui, sans-serif">
+    <text x="164" y="114" font-size="60" font-weight="700" fill="#f7f5f1">Saving Your Ass</text>
+    <text x="166" y="152" font-size="22" fill="#b7bfce">Reins for Full-Access AI Agents</text>
+    <rect x="164" y="176" width="88" height="4" rx="2" fill="url(#rein)"/>
+    <g transform="translate(838,70)">
+      <rect width="296" height="42" rx="21" fill="#1b1c28" stroke="url(#brand-grad)" stroke-width="1.4"/>
+      <g transform="translate(18,12)">
+        <polygon points="4,18 9,0 13.5,0 8.5,18" fill="#6a5cff"/>
+        <polygon points="11.5,18 16.5,0 21,0 16,18" fill="#b05cff"/>
+        <polygon points="19,18 24,0 28.5,0 23.5,18" fill="#ff7a59"/>
+      </g>
+      <text x="58" y="26" font-size="14" font-weight="600" fill="#f7f5f1">Powered by Mirai Engine</text>
+      <path d="M276 11 278.1 17.9 285 20 278.1 22.1 276 29 273.9 22.1 267 20 273.9 17.9Z" fill="url(#star-grad)"/>
+    </g>
+  </g>
+  <g font-family="'Segoe UI', system-ui, sans-serif">
+    <g transform="translate(72,224)">
+      <rect width="252" height="64" rx="10" fill="#181924" stroke="#3c3f54"/>
+      <circle cx="26" cy="32" r="13" fill="#361c22" stroke="#ff7a59" stroke-width="2"/>
+      <text x="26" y="38" font-size="15" font-weight="700" fill="#ff9d82" text-anchor="middle">1</text>
+      <text x="50" y="28" font-size="16" font-weight="600" fill="#f7f5f1">硬红线拦截</text>
+      <text x="50" y="50" font-size="12" fill="#a9b4c0">危险操作，直接拦下</text>
+    </g>
+    <g transform="translate(342,224)">
+      <rect width="252" height="64" rx="10" fill="#181924" stroke="#3c3f54"/>
+      <circle cx="26" cy="32" r="13" fill="#143033" stroke="#2fc6c0" stroke-width="2"/>
+      <text x="26" y="38" font-size="15" font-weight="700" fill="#6ee7d8" text-anchor="middle">2</text>
+      <text x="50" y="28" font-size="16" font-weight="600" fill="#f7f5f1">保险箱软删</text>
+      <text x="50" y="50" font-size="12" fill="#a9b4c0">先移走，随时可还原</text>
+    </g>
+    <g transform="translate(612,224)">
+      <rect width="252" height="64" rx="10" fill="#181924" stroke="#3c3f54"/>
+      <circle cx="26" cy="32" r="13" fill="#281d3d" stroke="#b05cff" stroke-width="2"/>
+      <text x="26" y="38" font-size="15" font-weight="700" fill="#d7a8ff" text-anchor="middle">3</text>
+      <text x="50" y="28" font-size="16" font-weight="600" fill="#f7f5f1">白话影响卡</text>
+      <text x="50" y="50" font-size="12" fill="#a9b4c0">动哪里、做什么、多大</text>
+    </g>
+    <g transform="translate(882,224)">
+      <rect width="252" height="64" rx="10" fill="#181924" stroke="#3c3f54"/>
+      <circle cx="26" cy="32" r="13" fill="#1c1d3d" stroke="#6a5cff" stroke-width="2"/>
+      <text x="26" y="38" font-size="15" font-weight="700" fill="#a69eff" text-anchor="middle">4</text>
+      <text x="50" y="28" font-size="16" font-weight="600" fill="#f7f5f1">面板一键管</text>
+      <text x="50" y="50" font-size="12" fill="#a9b4c0">三档切换，实时生效</text>
+    </g>
+  </g>
+  <g fill="none" stroke="url(#rein)" stroke-width="3" opacity="0.9">
+    <path d="M96 206 C96 214 96 216 96 224"/>
+    <path d="M366 206 C366 214 366 216 366 224"/>
+    <path d="M636 206 C636 214 636 216 636 224"/>
+    <path d="M906 206 C906 214 906 216 906 224"/>
+  </g>
+</svg>

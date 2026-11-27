@@ -1,0 +1,14 @@
+# Saving Your Ass（npm 包名 saving-your-ass）— Full-Access AI 代理数据保护缰绳（DSH 插件配置）
+# 安装启用后以默认 `balanced`（稳妥默认）档运行：零配置自动保护整机硬盘、个人目录与核心凭据。
+# 可在 DSH Web「设置 → 安全守卫」面板中切换防护档位、管理白名单或从保险箱一键还原文件。
+- insert:
+    - id: dsh-guardian
+      name: "saving-your-ass"
+      config:
+        mode: balanced
+        enableConfigStore: true
+        vaultEnabled: true
+        vaultRetentionDays: 7
+        vaultMaxSizeGb: 5
+        allowRoots: []
+        protectedRoots: []

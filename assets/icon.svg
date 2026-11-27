@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Saving Your Ass 盾牌星标与缰绳图标">
+  <defs>
+    <linearGradient id="sya-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#15161c"/>
+      <stop offset="1" stop-color="#1e1c2e"/>
+    </linearGradient>
+    <linearGradient id="sya-border" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6a5cff"/>
+      <stop offset="0.52" stop-color="#b05cff"/>
+      <stop offset="1" stop-color="#2fc6c0"/>
+    </linearGradient>
+    <linearGradient id="sya-star" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff7a59"/>
+      <stop offset="0.55" stop-color="#b05cff"/>
+      <stop offset="1" stop-color="#6a5cff"/>
+    </linearGradient>
+    <linearGradient id="sya-rein" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#6a5cff"/>
+      <stop offset="0.5" stop-color="#2fc6c0"/>
+      <stop offset="1" stop-color="#6ee7a8"/>
+    </linearGradient>
+  </defs>
+  <path d="M32 4 54 12v17c0 13.8-9.6 24.4-22 30.2C19.6 53.4 10 42.8 10 29V12Z" fill="url(#sya-bg)" stroke="url(#sya-border)" stroke-width="2.6" stroke-linejoin="round"/>
+  <path d="M32 7.2 50.8 14v15c0 11.8-8.1 20.9-18.8 26.1C21.3 49.9 13.2 40.8 13.2 29V14Z" fill="none" stroke="#ffffff" stroke-opacity="0.1" stroke-width="1"/>
+  <path d="M18.5 39.5c4.5 5.6 9.1 8.4 13.5 8.4s9-2.8 13.5-8.4" fill="none" stroke="url(#sya-rein)" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M23.5 43.5c3.2 2.4 6 3.5 8.5 3.5s5.3-1.1 8.5-3.5" fill="none" stroke="#2fc6c0" stroke-opacity="0.55" stroke-width="1.4" stroke-linecap="round"/>
+  <path d="M32 13.5 34.8 23.2 44.5 26 34.8 28.8 32 38.5 29.2 28.8 19.5 26 29.2 23.2Z" fill="url(#sya-star)"/>
+  <circle cx="32" cy="26" r="2.1" fill="#f7f5f1"/>
+  <circle cx="32" cy="48" r="2.3" fill="#2fc6c0"/>
+</svg>

@@ -1,0 +1,50 @@
+{
+  "schema": "dsh-guardian-visual-assets/v1",
+  "description": "Saving Your Ass 开源演示用纯矢量资产清单。四张 SVG 均为自包含矢量图，不含脚本、不含外部 URL、不含私人或内网信息。",
+  "assets": [
+    {
+      "path": "assets/banner.svg",
+      "title": "Saving Your Ass 品牌横幅",
+      "description": "开源级暗色品牌横幅：融合 Mirai 生态星标与三色斜杠视觉元素，标题 Saving Your Ass、副标题 Reins for Full-Access AI Agents，以及四道缰绳视觉标识（硬红线拦截 / 保险箱软删 / 白话影响卡 / 面板一键管）。",
+      "viewBox": "0 0 1200 320",
+      "width": 1200,
+      "height": 320,
+      "format": "svg"
+    },
+    {
+      "path": "assets/panel-preview.svg",
+      "title": "安全守卫暗色面板预览",
+      "description": "高保真演示 DSH 设置页安全守卫暗色面板：标题与状态概览、三档切换卡片（稳妥默认推荐 / 严防死守 / 仅记录观察）、保险箱列表与一键还原按钮、白话拦截动态与默认折叠的技术排错详情。路径均为通用示例。",
+      "viewBox": "0 0 1000 1120",
+      "width": 1000,
+      "height": 1120,
+      "format": "svg"
+    },
+    {
+      "path": "assets/impact-card-preview.svg",
+      "title": "白话影响卡对比图",
+      "description": "左右对比：传统审查弹窗展示长脚本与环境变量拼接删除，用户被迫盲点允许或拒绝；Guardian 白话影响卡清晰展示动哪个位置、具体做什么、实测影响，并给出移入保险箱的首选按钮与次级选项。",
+      "viewBox": "0 0 1200 760",
+      "width": 1200,
+      "height": 760,
+      "format": "svg"
+    },
+    {
+      "path": "assets/icon.svg",
+      "title": "Saving Your Ass 插件矢量图标",
+      "description": "插件管理器列表徽标：暗墨盾徽融合 Trigger Mirai 四角星标、紫青渐变缰绳弧线与 Mirai 生态主色板，纯矢量自包含，兼容深浅底色卡片。",
+      "viewBox": "0 0 64 64",
+      "width": 64,
+      "height": 64,
+      "format": "svg"
+    },
+    {
+      "path": "assets/icon-180.png",
+      "title": "Saving Your Ass 插件市场卡片图标（PNG）",
+      "description": "由 assets/icon.svg 渲染的 180×180 透明底位图，供需要位图卡片的插件市场目录（如 awesome-dsh-plugin / dsh-market）展示。",
+      "width": 180,
+      "height": 180,
+      "format": "png"
+    }
+  ]
+}

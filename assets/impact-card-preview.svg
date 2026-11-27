@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760" role="img" aria-label="对比：传统审查弹窗的天书脚本与 Guardian 白话影响卡">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d1117"/>
+      <stop offset="1" stop-color="#161b22"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="760" fill="url(#bg2)"/>
+  <g font-family="'Segoe UI', system-ui, sans-serif">
+    <text x="600" y="56" font-size="30" font-weight="700" fill="#e6edf3" text-anchor="middle">同样的删除操作，两种呈现方式</text>
+
+    <g transform="translate(36,88)">
+      <rect width="552" height="636" rx="14" fill="#161b22" stroke="#ff9b9b" stroke-width="2"/>
+      <circle cx="40" cy="40" r="18" fill="#36191c" stroke="#ff9b9b" stroke-width="2"/>
+      <text x="40" y="48" font-size="22" font-weight="700" fill="#ff9b9b" text-anchor="middle">✕</text>
+      <text x="70" y="48" font-size="20" font-weight="700" fill="#e6edf3">传统审查弹窗</text>
+      <text x="36" y="82" font-size="14" fill="#a9b4c0">要执行以下命令，是否允许？</text>
+
+      <rect x="36" y="100" width="480" height="330" rx="8" fill="#0d1117" stroke="#39414b"/>
+      <g font-family="Consolas, 'Courier New', monospace" font-size="12" fill="#a9b4c0">
+        <text x="52" y="126">001  export CACHE_DIR="$APP_ROOT/.cache"</text>
+        <text x="52" y="146">002  if [ -d "$CACHE_DIR" ]; then</text>
+        <text x="52" y="166">003    for entry in $(ls -A "$CACHE_DIR"); do</text>
+        <text x="52" y="186">004      case "$entry" in</text>
+        <text x="52" y="206">005        *.tmp|*.log) rm -rf "$CACHE_DIR/$entry" ;;</text>
+        <text x="52" y="226">006        *) if [ -L "$CACHE_DIR/$entry" ]; then</text>
+        <text x="52" y="246">007             unlink "$CACHE_DIR/$entry"</text>
+        <text x="52" y="266">008           else</text>
+        <text x="52" y="286">009             find "$CACHE_DIR/$entry" -type f \</text>
+        <text x="52" y="306">010               -mtime +7 -exec rm -f {} \;</text>
+        <text x="52" y="326">011           fi ;;</text>
+        <text x="52" y="346">012      esac</text>
+        <text x="52" y="366">013    done</text>
+        <text x="52" y="386">014  fi</text>
+        <text x="52" y="410" fill="#ff9b9b">… 还有 66 行，滚动查看</text>
+      </g>
+      <text x="36" y="462" font-size="15" fill="#ffc977">环境变量拼接删除：rm -rf "$CACHE_DIR"/*</text>
+      <text x="36" y="494" font-size="14" fill="#a9b4c0">看不懂会动哪里、删多少、能不能恢复。</text>
+
+      <rect x="36" y="530" width="228" height="62" rx="8" fill="#36191c" stroke="#ff9b9b" stroke-width="2"/>
+      <text x="150" y="568" font-size="17" font-weight="700" fill="#ff9b9b" text-anchor="middle">拒绝</text>
+      <rect x="288" y="530" width="228" height="62" rx="8" fill="#36191c" stroke="#ff9b9b" stroke-width="2"/>
+      <text x="402" y="568" font-size="17" font-weight="700" fill="#ff9b9b" text-anchor="middle">允许</text>
+      <text x="36" y="618" font-size="13" fill="#ff9b9b">被迫盲点「允许 / 拒绝」</text>
+    </g>
+
+    <g transform="translate(612,88)">
+      <rect width="552" height="636" rx="14" fill="#161b22" stroke="#6ee7a8" stroke-width="2"/>
+      <circle cx="40" cy="40" r="18" fill="#173024" stroke="#6ee7a8" stroke-width="2"/>
+      <text x="40" y="48" font-size="22" font-weight="700" fill="#6ee7a8" text-anchor="middle">✓</text>
+      <text x="70" y="48" font-size="20" font-weight="700" fill="#e6edf3">Guardian 白话影响卡</text>
+      <text x="36" y="82" font-size="14" fill="#a9b4c0">这次操作：建议先移入保险箱（可重新生成的缓存目录）</text>
+
+      <rect x="36" y="102" width="480" height="86" rx="8" fill="#0d1117" stroke="#39414b"/>
+      <text x="56" y="132" font-size="14" fill="#6ee7a8">① 动哪个位置</text>
+      <text x="56" y="164" font-size="18" font-weight="600" fill="#e6edf3">/workspace/app/dist</text>
+
+      <rect x="36" y="204" width="480" height="86" rx="8" fill="#0d1117" stroke="#39414b"/>
+      <text x="56" y="234" font-size="14" fill="#6ee7a8">② 具体做什么</text>
+      <text x="56" y="266" font-size="18" font-weight="600" fill="#e6edf3">清理构建产物目录</text>
+
+      <rect x="36" y="306" width="480" height="86" rx="8" fill="#0d1117" stroke="#39414b"/>
+      <text x="56" y="336" font-size="14" fill="#6ee7a8">③ 实测影响</text>
+      <text x="56" y="368" font-size="18" font-weight="600" fill="#e6edf3">128 个文件 · 42.6 MB</text>
+
+      <rect x="36" y="412" width="480" height="66" rx="10" fill="#173024" stroke="#6ee7a8" stroke-width="3"/>
+      <text x="276" y="454" font-size="17" font-weight="700" fill="#6ee7a8" text-anchor="middle">移入保险箱（7 天内可一键还原）</text>
+
+      <rect x="36" y="494" width="230" height="52" rx="8" fill="#161b22" stroke="#39414b"/>
+      <text x="151" y="527" font-size="15" fill="#e6edf3" text-anchor="middle">拒绝并改道</text>
+      <rect x="286" y="494" width="230" height="52" rx="8" fill="#332711" stroke="#ffc977" stroke-width="2"/>
+      <text x="401" y="527" font-size="15" fill="#ffc977" text-anchor="middle">仅放行一次</text>
+      <text x="36" y="580" font-size="13" fill="#a9b4c0">技术排错详情默认折叠，不含命令原文。</text>
+      <text x="36" y="608" font-size="13" fill="#a9b4c0">命中规则仅显示编号：regenerable-cache</text>
+    </g>
+  </g>
+</svg>

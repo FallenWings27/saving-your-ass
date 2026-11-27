@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1120" width="1000" height="1120" role="img" aria-label="DSH 安全守卫暗色面板演示：三档切换、保险箱、白话拦截动态">
+  <defs>
+    <linearGradient id="panelbg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#161b22"/>
+      <stop offset="1" stop-color="#0d1117"/>
+    </linearGradient>
+  </defs>
+  <rect width="1000" height="1120" fill="url(#panelbg)"/>
+  <g font-family="'Segoe UI', system-ui, sans-serif">
+    <rect x="24" y="24" width="952" height="112" rx="12" fill="#161b22" stroke="#39414b"/>
+    <text x="52" y="70" font-size="30" font-weight="700" fill="#e6edf3">安全守卫</text>
+    <text x="52" y="104" font-size="15" fill="#a9b4c0">不用懂代码，也能看清 AI 在你电脑上做了什么。</text>
+    <rect x="706" y="38" width="242" height="82" rx="10" fill="#173024" stroke="#6ee7a8" stroke-width="2"/>
+    <text x="724" y="60" font-size="13" fill="#a9b4c0">当前档位</text>
+    <text x="724" y="88" font-size="20" font-weight="700" fill="#6ee7a8">稳妥默认</text>
+    <text x="724" y="109" font-size="12" fill="#a9b4c0">推荐 · 保险箱 2 项</text>
+
+    <text x="52" y="176" font-size="16" font-weight="600" fill="#6ee7a8">第一步 · 选择防护档位</text>
+    <text x="52" y="206" font-size="24" font-weight="700" fill="#e6edf3">给 AI 套几层缰绳？</text>
+    <text x="52" y="232" font-size="14" fill="#a9b4c0">选好即刻保存，随时可以改。</text>
+
+    <g transform="translate(24,252)">
+      <rect width="304" height="150" rx="12" fill="#173024" stroke="#6ee7a8" stroke-width="3"/>
+      <circle cx="30" cy="30" r="12" fill="#6ee7a8"/>
+      <text x="30" y="36" font-size="16" font-weight="700" fill="#0d1117" text-anchor="middle">✓</text>
+      <text x="52" y="38" font-size="19" font-weight="700" fill="#e6edf3">稳妥默认</text>
+      <rect x="222" y="18" width="64" height="26" rx="13" fill="#6ee7a8"/>
+      <text x="254" y="36" font-size="13" font-weight="700" fill="#0d1117" text-anchor="middle">推荐</text>
+      <text x="24" y="78" font-size="14" fill="#e6edf3">保护个人文件和凭据，缓存清理</text>
+      <text x="24" y="100" font-size="14" fill="#e6edf3">放行，其他风险操作先放进</text>
+      <text x="24" y="122" font-size="14" fill="#e6edf3">保险箱。</text>
+    </g>
+    <g transform="translate(348,252)">
+      <rect width="304" height="150" rx="12" fill="#161b22" stroke="#39414b" stroke-width="2"/>
+      <circle cx="30" cy="30" r="12" fill="none" stroke="#39414b" stroke-width="2"/>
+      <text x="52" y="38" font-size="19" font-weight="700" fill="#e6edf3">严防死守</text>
+      <text x="24" y="78" font-size="14" fill="#a9b4c0">工作区外一律拒绝，工作区内</text>
+      <text x="24" y="100" font-size="14" fill="#a9b4c0">的删除也必须先进保险箱。</text>
+    </g>
+    <g transform="translate(672,252)">
+      <rect width="304" height="150" rx="12" fill="#161b22" stroke="#39414b" stroke-width="2"/>
+      <circle cx="30" cy="30" r="12" fill="none" stroke="#39414b" stroke-width="2"/>
+      <text x="52" y="38" font-size="19" font-weight="700" fill="#e6edf3">仅记录观察</text>
+      <text x="24" y="78" font-size="14" fill="#a9b4c0">只记录白话日志不拦截，适合</text>
+      <text x="24" y="100" font-size="14" fill="#a9b4c0">换新环境时先试跑排障。</text>
+    </g>
+
+    <g transform="translate(24,438)">
+      <rect width="952" height="300" rx="12" fill="#161b22" stroke="#39414b"/>
+      <text x="24" y="40" font-size="21" font-weight="700" fill="#e6edf3">安全保险箱</text>
+      <text x="24" y="68" font-size="14" fill="#a9b4c0">被移走的文件都在这里，一键还原，不会悄悄覆盖现有内容。</text>
+
+      <rect x="24" y="88" width="904" height="88" rx="8" fill="#0d1117" stroke="#39414b"/>
+      <text x="44" y="118" font-size="16" font-weight="600" fill="#e6edf3">/workspace/app/dist</text>
+      <text x="44" y="146" font-size="13" fill="#a9b4c0">128 项 · 42.6 MB · 2026-11-26 09:12:00</text>
+      <rect x="788" y="106" width="122" height="52" rx="8" fill="#173024" stroke="#6ee7a8" stroke-width="2"/>
+      <text x="849" y="138" font-size="15" font-weight="700" fill="#6ee7a8" text-anchor="middle">一键还原</text>
+
+      <rect x="24" y="188" width="904" height="88" rx="8" fill="#0d1117" stroke="#39414b"/>
+      <text x="44" y="218" font-size="16" font-weight="600" fill="#e6edf3">/workspace/app/build-cache</text>
+      <text x="44" y="246" font-size="13" fill="#a9b4c0">312 项 · 18.4 MB · 2026-11-26 09:14:00</text>
+      <rect x="788" y="206" width="122" height="52" rx="8" fill="#173024" stroke="#6ee7a8" stroke-width="2"/>
+      <text x="849" y="238" font-size="15" font-weight="700" fill="#6ee7a8" text-anchor="middle">一键还原</text>
+    </g>
+
+    <g transform="translate(24,762)">
+      <rect width="952" height="334" rx="12" fill="#161b22" stroke="#39414b"/>
+      <text x="24" y="40" font-size="21" font-weight="700" fill="#e6edf3">白话拦截动态</text>
+      <text x="24" y="68" font-size="14" fill="#a9b4c0">这里只说人话；需要排错时再展开技术信息。</text>
+
+      <rect x="24" y="88" width="904" height="102" rx="8" fill="#36191c" stroke="#ff9b9b" stroke-width="2"/>
+      <text x="44" y="118" font-size="15" font-weight="600" fill="#ff9b9b">拦下了风险操作</text>
+      <text x="44" y="144" font-size="14" fill="#e6edf3">这次操作会在工作区里永久删除，已建议先移入保险箱。</text>
+      <text x="44" y="170" font-size="13" fill="#a9b4c0">涉及位置：/workspace/app/dist（可重新生成的缓存目录） · 时间：2026-11-26 09:12:00</text>
+
+      <rect x="24" y="206" width="904" height="106" rx="8" fill="#0d1117" stroke="#39414b"/>
+      <text x="44" y="236" font-size="15" font-weight="600" fill="#6ee7a8">▶ 查看技术排错详情</text>
+      <text x="44" y="264" font-size="13" fill="#a9b4c0">默认折叠；展开后仅显示规则编号、路径分区，不含命令原文。</text>
+      <text x="44" y="290" font-size="12" fill="#a9b4c0">ruleId: workspace-physical-delete · zone: cache · action: soft-delete</text>
+    </g>
+  </g>
+</svg>

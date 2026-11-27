@@ -1,0 +1,131 @@
+{
+  "name": "saving-your-ass",
+  "version": "0.1.0",
+  "description": "Reins for full-access AI agents: protect your hard drive, personal files, and credentials without OS sandbox lockouts or unreadable script-review popups.",
+  "author": "FallenWings27",
+  "homepage": "https://github.com/FallenWings27/saving-your-ass#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FallenWings27/saving-your-ass.git"
+  },
+  "bugs": {
+    "url": "https://github.com/FallenWings27/saving-your-ass/issues"
+  },
+  "type": "module",
+  "main": "src/index.mjs",
+  "icon": "assets/icon.svg",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./core": "./src/core/evaluate.mjs",
+    "./hostsafe-compat": "./src/core/hostsafe-compat.mjs",
+    "./vault": "./src/vault/index.mjs",
+    "./humanizer": "./src/humanizer/index.mjs",
+    "./hooks": "./src/hooks/adapter.mjs",
+    "./client": "./src/plugin/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./assets/icon.svg",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "dsh-guardian-hook": "./src/hooks/cli.mjs"
+  },
+  "files": [
+    "src/**",
+    "assets/**",
+    "locale/*.json",
+    "cordis.patch.yml",
+    "screenshots.json",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "LICENSE",
+    "!**/DIRECTORY.md"
+  ],
+  "scripts": {
+    "test": "node test/run-all.mjs",
+    "test:guards": "node --test test/directory-docs.guard.test.mjs test/oss-release-audit.test.mjs",
+    "release:check": "node --test test/directory-docs.guard.test.mjs test/oss-release-audit.test.mjs test/entry-baseline.test.mjs test/plugin-release-metadata.test.mjs"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "saving-your-ass",
+    "mirai-engine",
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "guardian",
+    "agent-safety",
+    "full-access",
+    "soft-delete",
+    "vault",
+    "data-protection"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.0-rc.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.2",
+    "@deepseek-ai/dsh-client-locale": ">=0.2.0-rc.1 || >=0.2.1-rc.1 || >=0.2.2-rc.1",
+    "@deepseek-ai/dsh-client-ui-plugin-manager": ">=0.2.0-rc.1 || >=0.2.1-rc.1 || >=0.2.2-rc.1",
+    "@deepseek-ai/dsh-client-ui-renderer": ">=0.2.0-rc.1 || >=0.2.1-rc.1 || >=0.2.2-rc.1",
+    "@deepseek-ai/dsh-client-ui-settings": ">=0.2.0-rc.1 || >=0.2.1-rc.1 || >=0.2.2-rc.1",
+    "@deepseek-ai/dsh-settings": ">=0.2.0-rc.1 || >=0.2.1-rc.1 || >=0.2.2-rc.1",
+    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.1 || >=0.2.1-rc.1 || >=0.2.2-rc.1",
+    "@deepseek-ai/schemastery": "^3.18.4",
+    "react": "^18.2.0 || ^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-client-locale": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-client-ui-plugin-manager": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-client-ui-renderer": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-client-ui-settings": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-settings": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    },
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    }
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    },
+    "compatibility": {
+      "dshReleases": {
+        "0.2.2-rc.1": "verified"
+      }
+    }
+  }
+}

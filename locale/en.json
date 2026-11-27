@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Saving Your Ass",
+    "description": "Guards tool calls against destructive commands, credential leaks and high-risk operations, with observe, balanced and strict modes.",
+    "detail": "README.md"
+  }
+}
