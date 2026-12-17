@@ -24,12 +24,20 @@
 //   - 否则放行并 warn；
 //   - ask 裁决在当前 Phase 1 无交互白话卡 / 无交互通道 / 子代理调用下 fail-closed 拒绝，
 //     返回清晰白话说明与改道建议；仅当调用方显式提供 `interactiveAsk: true` 时才返回 ask 决策。
+//   - `exec.host` 非空（DSH 0.3.0-rc.3 起的远端执行宿主）→ 一律 `exec-host-unsupported` 硬拒：
+//     本守卫只保护本机，远端路径 / 进程 / 凭据清单都不能用本机口径解释，绝不拿本机 fsApi / home 去猜远端路径。
 
 import { createEvaluator, EVALUATE_REASONS, SHELL_TOOL_LANGS, shellLangOfTool } from '../core/evaluate.mjs';
 import { canonicalFileTool } from '../core/fs-guard.mjs';
 import { redactObject, redactText } from '../core/redact.mjs';
 
 const GUARD_TAG = '[dsh-guardian 单调守卫]';
+
+/**
+ * 远端执行宿主边界的规则码（闭集里的一条，对应 DSH 0.3.0-rc.3 的 `exec.host`）。
+ * 出现在裁决 reason / 审计事件的 `ruleId` 上，供用户与下游按码识别。
+ */
+const EXEC_HOST_RULE = 'exec-host-unsupported';
 
 /**
  * 命中即视为「高危文本」的形态：内部异常 / 解析失败时只要命中就 fail-closed。
@@ -159,10 +167,11 @@ export function shellEnvOf(ctx, exec) {
 
 /**
  * 解析当前调用所属会话的真实工作区目录（多会话并发下不能共用宿主启动时的 `process.cwd()`）。
- * 优先级：`exec.cwd` > `ctx.workingDirectory.get(exec.agent.session)` > `exec.agent.session.header.cwd`。
+ * 优先级：`exec.cwd` > `exec.workingDirectory` > `ctx.workingDirectory.get(exec.agent.session)` > `exec.agent.session.header.cwd`。审批/守卫判定均不得回落到宿主启动 cwd。
  */
 export function sessionCwdOf(ctx, exec) {
   if (typeof exec?.cwd === 'string' && exec.cwd.trim().length > 0) return exec.cwd.trim();
+  if (typeof exec?.workingDirectory === 'string' && exec.workingDirectory.trim().length > 0) return exec.workingDirectory.trim();
   const session = exec?.agent?.session;
   if (!session) return null;
   try {
@@ -174,6 +183,74 @@ export function sessionCwdOf(ctx, exec) {
   } catch { /* workingDirectory 服务未装载或抛错时降级读 header */ }
   const headerCwd = session?.header?.cwd;
   return typeof headerCwd === 'string' && headerCwd.trim().length > 0 ? headerCwd.trim() : null;
+}
+
+/**
+ * 读本次调用绑定到的**非本机**执行宿主（DSH 0.3.0-rc.3 `ToolExecutionInput.host`）。
+ *
+ * 契约（`@deepseek-ai/dsh-tools` src/contracts.ts）：`host?: { id, cwd? }` 是**本机之外的**宿主，
+ * 本地宿主没有 id、字段缺省；它在 `tools/pre-execute` 之前就已固定，前置策略、审批与守卫读的是同一个值。
+ * 因此这里只按「有没有这个字段」判本机 / 远端，**绝不读 exec.cwd / 环境 / home** 去推断远端路径 ——
+ * 远端机器与本机可能用同一套绝对路径写法（盘符路径或 POSIX 绝对路径），字符串相同并不代表是同一个文件系统，
+ * 套用本机路径分类会把路径洗白或误杀。
+ *
+ * @returns {{id: string|null, cwd: string|null}|null} 本机返回 null；远端返回宿主标识（认不出时 id 为 null）。
+ */
+export function execHostOf(exec) {
+  const record = isPlainObject(exec) ? exec : {};
+  const raw = record.host;
+  // 本机：本地宿主没有 id，字段缺省（`undefined` / `null`）。
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw === 'string') {
+    const id = raw.trim();
+    return { id: id.length > 0 ? clip(id, 120) : null, cwd: null };
+  }
+  if (isPlainObject(raw)) {
+    const id = asString(raw.id ?? raw.hostId ?? raw.name).trim();
+    const cwd = typeof raw.cwd === 'string' && raw.cwd.trim().length > 0 ? clip(raw.cwd.trim(), 240) : null;
+    return { id: id.length > 0 ? clip(id, 120) : null, cwd };
+  }
+  // 形状认不出（既不是字符串也不是对象）：仍然按「非本机」处理 —— 字段出现了就不是本地宿主，宁拒不放。
+  return { id: null, cwd: null };
+}
+
+/**
+ * 远端宿主边界的裁决：`exec-host-unsupported` 硬拒。
+ * 用裁决对象（而不是直接返回 deny）是为了和其它判定一样只经 `decisionOf` 映射一次，
+ * 从而 observe 档「只审计不拦截」的档位语义保持单一事实源。
+ */
+function execHostVerdictOf(host) {
+  const where = host?.id === null || host?.id === undefined
+    ? '一个非本机的执行宿主（远端）'
+    : `远端执行宿主「${clip(host.id, 120)}」`;
+  const summary = `[${EXEC_HOST_RULE}] 这次调用在${where}上运行。本守卫只保护本机：本机的路径分类、凭据清单与进程表都解释不了远端机器上的路径与进程，套用它们既可能误放行、也可能误拦，因此按 fail-closed 拒止。`;
+  return {
+    action: 'deny',
+    originalAction: 'deny',
+    mode: 'balanced',
+    handled: true,
+    allowed: false,
+    reason: EXEC_HOST_RULE,
+    summary,
+    redirectHints: ['要改本机上的东西就切回本机执行；确实要在远端机器上操作时，请你本人先在那台机器上确认风险，再把需要的产物带回本机，由本守卫按本机口径复核。'],
+    findings: [{ ruleId: EXEC_HOST_RULE, severity: 'critical', message: summary }],
+    targets: [],
+    stats: {},
+    overBudget: false,
+    execHost: host?.id ?? null,
+    execHostCwd: host?.cwd ?? null,
+  };
+}
+
+function cwdUnavailableVerdict() {
+  return { action: 'deny', reason: 'cwd-unavailable', summary: '无法核实本次调用的工作目录。', cwdUnavailable: true };
+}
+
+/** 在调用 evaluator 之前完成唯一 cwd 解析；缺失时不触及 evaluator 或其 fsApi。 */
+export function evaluateWithSessionCwd(ctx, exec, evaluator, overrides = {}) {
+  const cwd = sessionCwdOf(ctx, exec);
+  if (cwd === null) return cwdUnavailableVerdict();
+  return evaluator.evaluateToolCall(exec, { ...overrides, cwd, workspaceRoot: cwd });
 }
 
 /** 调用者的 agent 标识（审计用，不取私人用户名）。 */
@@ -216,6 +293,9 @@ function askDecision(verdict, { interactiveAsk }) {
  * @returns {{kind:'allow'}|{kind:'deny',reason:string}|{kind:'ask',reason,displayReason}}
  */
 function decisionOf(verdict, options) {
+  if (verdict?.cwdUnavailable === true) {
+    return { kind: 'deny', reason: `${GUARD_TAG} 已拒绝（fail-closed）：无法核实本次调用的工作目录。` };
+  }
   if (options.mode === 'observe') return { kind: 'allow' };
   if (verdict?.action === 'allow') return { kind: 'allow' };
   if (verdict?.action === 'ask') return askDecision(verdict, options);
@@ -277,6 +357,8 @@ export function installGuardianGuard(ctx, options = {}) {
   const logger = options.logger ?? ctx?.logger ?? null;
   const mode = ['balanced', 'strict', 'observe'].includes(options.mode) ? options.mode : 'balanced';
   const interactiveAsk = options.interactiveAsk === true;
+  const approvalAdapter = options.approvalAdapter ?? null;
+  const approvalContextOf = typeof options.approvalContextOf === 'function' ? options.approvalContextOf : (() => ({}));
   const settings = Object.freeze({ mode, interactiveAsk });
   const noop = Object.freeze({ installed: false, protected: false, reason: 'no-tools-guard', dispose: () => {} });
 
@@ -324,19 +406,19 @@ export function installGuardianGuard(ctx, options = {}) {
   }
 
   const evaluate = (exec, env) => {
-    // env 通过 evaluator overrides 透传：core 目前不用 DSH_* 做判定，但必须让同一份快照
-    // 进入裁决面（避免「宿主注入的 DSH_HOME 与插件进程看到的不一致」这类假阳性）。
-    const overrides = { mode: activeMode(), env };
-    const sessionCwd = sessionCwdOf(ctx, exec);
-    if (sessionCwd !== null) {
-      overrides.cwd = sessionCwd;
-      overrides.workspaceRoot = sessionCwd;
-    }
-    return activeEvaluator().evaluateToolCall(exec, overrides);
+    // env 通过 evaluator overrides 透传；cwd 在 shared helper 中先解析，缺失时 evaluator 不会被调用。
+    return evaluateWithSessionCwd(ctx, exec, activeEvaluator(), { mode: activeMode(), env });
   };
 
   const pending = new WeakMap();
+  // 只记「此 exec 收到过一次性许可」，不缓存 verdict；guard 到消费点总是按当前模式重算。
+  const approvedPending = new WeakSet();
+  const consumedApprovals = new WeakSet();
   const disposers = [];
+
+  function approvalInput(exec, verdict) {
+    return { exec, verdict, context: { ...approvalContextOf(exec, verdict), mode: activeMode() } };
+  }
 
   /**
    * 记录本笔调用的裁决原因，**连同做这个裁决时的档位**。
@@ -364,10 +446,50 @@ export function installGuardianGuard(ctx, options = {}) {
     return stored.reason;
   }
 
+  /**
+   * 远端执行宿主边界：两条钩子共用的唯一判定入口。
+   * 必须在解析本机 cwd / 命令正文 / 环境快照**之前**调用 —— 远端宿主上这些值都不属于本机，
+   * 拿它们喂本机评估器就是把远端路径按本机口径判错。
+   */
+  function execHostBoundaryOf(exec) {
+    const host = execHostOf(exec);
+    if (host === null) return null;
+    const verdict = execHostVerdictOf(host);
+    return { host, verdict, decision: decisionOf(verdict, activeSettings()) };
+  }
+
+  /** 远端边界的审计事件（不落任何远端命令正文：本守卫没有分析它，也不许暗示分析过）。 */
+  function auditExecHostBoundary(boundary, exec, type) {
+    auditEvent(options, {
+      type,
+      agent: agentIdOf(exec),
+      tool: toolNameOf(exec),
+      commandSource: 'exec-host-boundary',
+      ruleId: EXEC_HOST_RULE,
+      execHost: boundary.host.id,
+      execHostCwd: boundary.host.cwd,
+      action: boundary.verdict.action,
+      originalAction: boundary.verdict.originalAction,
+      reason: EXEC_HOST_RULE,
+      summary: boundary.verdict.summary,
+      mode: activeMode(),
+    });
+  }
+
   const disposePre = ctx.on('tools/pre-execute', async function guardianPreExecute(exec, next) {
     if (!exec || typeof exec !== 'object' || !isGuardedTool(exec)) return next();
     const toolName = toolNameOf(exec);
     const agent = agentIdOf(exec);
+
+    // ① 远端执行宿主：先于 cwd / 命令 / 环境解析，绝不拿本机口径判远端路径与进程。
+    const boundary = execHostBoundaryOf(exec);
+    if (boundary !== null) {
+      auditExecHostBoundary(boundary, exec, boundary.decision.kind === 'allow' ? 'allowed' : 'blocked');
+      if (boundary.decision.kind === 'allow') return next(); // observe 档：只留痕，不再用本机口径评估
+      rememberPending(exec, boundary.decision.reason);
+      return { kind: 'deny', reason: boundary.decision.reason };
+    }
+
     const parsed = commandOf(exec);
     const env = shellEnvOf(ctx, exec);
 
@@ -400,7 +522,36 @@ export function installGuardianGuard(ctx, options = {}) {
       return next();
     }
 
-    const decision = decisionOf(verdict, activeSettings());
+    const downstream = await next();
+    if (downstream?.kind === 'deny' || downstream?.kind === 'cancel' || downstream?.kind === 'cancelled') {
+      const reason = downstream.reason ?? `${GUARD_TAG} 已拒绝：下游监听器拒绝或取消了本次调用。`;
+      rememberPending(exec, reason);
+      return downstream;
+    }
+
+    const priorPending = pendingReasonOf(exec);
+    let decision = decisionOf(verdict, {
+      ...activeSettings(),
+      interactiveAsk: priorPending === undefined && !consumedApprovals.has(exec)
+        && (approvalAdapter !== null || interactiveAsk),
+    });
+    if (downstream?.kind === 'ask' && decision.kind === 'ask') {
+      verdict = { ...verdict, summary: [verdict?.summary, downstream.reason].filter(Boolean).join('\n') };
+    }
+    if (downstream?.kind === 'ask' && decision.kind === 'allow') return downstream;
+    if (decision.kind === 'ask' && approvalAdapter && typeof approvalAdapter.request === 'function') {
+      try {
+        const result = await approvalAdapter.request(approvalInput(exec, verdict));
+        if (result?.kind === 'allowed-once') {
+          approvedPending.add(exec);
+          decision = { kind: 'allow' };
+        } else {
+          decision = { kind: 'deny', reason: `${GUARD_TAG} 已拒绝（确认未获准）：${result?.reason ?? result?.kind ?? 'unavailable'}` };
+        }
+      } catch (error) {
+        decision = { kind: 'deny', reason: `${GUARD_TAG} 已拒绝（确认异常）：${clip(error?.message ?? error)}` };
+      }
+    }
     auditEvent(options, {
       type: decision.kind === 'allow' ? 'allowed' : (decision.kind === 'ask' ? 'ask-denied' : 'blocked'),
       agent,
@@ -414,7 +565,9 @@ export function installGuardianGuard(ctx, options = {}) {
       mode: activeMode(),
     });
 
-    if (decision.kind === 'allow') return next();
+    if (decision.kind === 'allow') {
+      return approvedPending.has(exec) ? { kind: 'allow' } : (downstream ?? { kind: 'allow' });
+    }
     // ask 在白话卡可用时把影响卡文本并入展示原因（零原始源码，由装配层注入）。
     const finalDecision = decision.kind === 'ask'
       ? { ...decision, reason: askReasonWithCard(verdict, decision.reason, options) }
@@ -427,6 +580,30 @@ export function installGuardianGuard(ctx, options = {}) {
   disposers.push(disposePre);
 
   const disposeGuard = ctx.tools.guard((exec) => {
+    // ① 远端执行宿主：排在一次性许可 / 缓存结论 / 兜底评估之前。
+    //    远端调用不能用本机口径判，pre-execute 留下的缓存结论也不许复用（档位之外再加一层不可信来源）。
+    if (exec && typeof exec === 'object' && isGuardedTool(exec)) {
+      const boundary = execHostBoundaryOf(exec);
+      if (boundary !== null) {
+        if (boundary.decision.kind === 'allow') return undefined; // observe 档：只审计，不拦
+        auditExecHostBoundary(boundary, exec, 'monotonic-fallback-blocked');
+        rememberPending(exec, boundary.decision.reason);
+        return boundary.decision.reason;
+      }
+    }
+    if (approvedPending.has(exec)) {
+      approvedPending.delete(exec);
+      try {
+        const currentVerdict = evaluate(exec, shellEnvOf(ctx, exec));
+        const result = approvalAdapter.consume(approvalInput(exec, currentVerdict));
+        if (result?.kind === 'allow') {
+          consumedApprovals.add(exec);
+          return undefined;
+        }
+      } catch { /* 异常继续走 fail-closed 的常规评估 */ }
+      rememberPending(exec, `${GUARD_TAG} 已拒绝：一次性确认与当前调用不再匹配。`);
+      return pending.get(exec).reason;
+    }
     // 缓存命中直接复用 pre-execute 的结论；**但档位变过就作废重算**（见 rememberPending 注释）。
     const cached = pendingReasonOf(exec);
     if (cached !== undefined) return cached;
@@ -487,4 +664,4 @@ export function installGuardianGuard(ctx, options = {}) {
 }
 
 export { GUARD_TAG, RISKY_TEXT, ASK_HINT };
-export { decisionOf, commandOf, nativeCommandTextOf, isGuardedTool, EVALUATE_REASONS };
+export { decisionOf, commandOf, nativeCommandTextOf, isGuardedTool, EVALUATE_REASONS, EXEC_HOST_RULE };

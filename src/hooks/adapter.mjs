@@ -4,6 +4,7 @@
 //   · 风险判定      → `../core/evaluate.mjs`（`createEvaluator` / `evaluateCommand` / `evaluateFileOp`）
 //   · 对外白话文案  → `../humanizer/index.mjs`（`buildImpactCard` / `formatImpactCardText`，白名单构造 + 出口脱敏）
 //   · 出口脱敏      → `../core/redact.mjs`（`redactText`）
+//   · 补丁解析      → `../core/patch-parser.mjs`（`parseApplyPatch` / `patchTextOf`，与 core / plugin 共用）
 //   本文件只做「宿主协议适配 + 裁决 → 决策映射」两件事：不新增任何一条风险判据，不写第二份禁区清单。
 //   依赖面刻意收窄到 `node:*` + `../core/{evaluate,redact}.mjs` + `../humanizer/index.mjs`。
 //
@@ -50,8 +51,16 @@ import {
   createEvaluator,
   normalizeEvaluateMode,
 } from '../core/evaluate.mjs';
+import {
+  MAX_APPLY_PATCH_ENTRIES,
+  parseApplyPatch,
+  patchTextOf,
+} from '../core/patch-parser.mjs';
 import { redactText } from '../core/redact.mjs';
 import { buildImpactCard, formatImpactCardText } from '../humanizer/index.mjs';
+
+// 兼容既有导出形状：`test/hooks.test.mjs` 与下游从 adapter 取这两个名字。
+export { MAX_APPLY_PATCH_ENTRIES, parseApplyPatch };
 
 // ── 0. 常量 ────────────────────────────────────────────
 
@@ -87,9 +96,6 @@ export const HOOK_OUTPUT_FIELDS = Object.freeze({
   required: Object.freeze(['hookEventName', 'permissionDecision', 'permissionDecisionReason']),
   decisions: Object.freeze(['allow', 'deny', 'ask']),
 });
-
-/** 单次 `apply_patch` 允许审查的条目上限（超出即 fail-closed，不做「只审一半」）。 */
-export const MAX_APPLY_PATCH_ENTRIES = 200;
 
 /** 原因文本上限（白话卡本身已定长，这里再兜一层）。 */
 const MAX_REASON_CHARS = 4000;
@@ -160,9 +166,6 @@ const SHELL_COMMAND_KEYS = Object.freeze([
 
 /** shell 实参里可能装着工作目录的键（宿主真实形态：Codex `workdir`、Claude `cwd`）。 */
 const WORKDIR_KEYS = Object.freeze(['workdir', 'working_directory', 'workingDirectory', 'cwd']);
-
-/** `apply_patch` 正文可能落在这几个键里（Codex 实测传 `{patch}`；也兼容字符串形态）。 */
-const PATCH_TEXT_KEYS = Object.freeze(['patch', 'input', 'patchText', 'diff', 'text']);
 
 /**
  * argv 里的「载荷旗标」：`bash -c '<脚本>'` / `bash -lc '<脚本>'` / `pwsh -Command <脚本>` / `cmd /c <命令>`。
@@ -384,100 +387,8 @@ function fileArgumentsOf(args) {
   return out;
 }
 
-/** 从 `apply_patch` 实参里取补丁正文；取不到返回 null。 */
-function patchTextOf(args) {
-  if (typeof args === 'string') return args;
-  if (!isPlainObject(args)) return null;
-  for (const key of PATCH_TEXT_KEYS) {
-    const value = args[key];
-    if (typeof value === 'string' && value.trim().length > 0) return value;
-  }
-  return null;
-}
-
-/**
- * 解析 Codex `apply_patch` 补丁正文。
- *
- * 只认官方格式的五类标记：`*** Begin Patch` / `*** End Patch` / `*** Add File:` / `*** Update File:` /
- * `*** Delete File:` / `*** Move to:`。**畸形即整体拒绝**（fail-closed），因为「只审了一半的补丁」
- * 比不审更危险：
- *   · 缺 `*** Begin Patch` 头 或 缺 `*** End Patch` 尾；
- *   · 文件标记路径为空；
- *   · `*** Move to:` 前面没有 `*** Update File:` / `*** Add File:`；
- *   · Add / Update 段落里没有任何改动行；
- *   · 出现不认识的 `***` 段落标记。
- * 所有路径原样返回（不做归一、不做判定），由 `evaluateFileOp` / `evaluateCommand` 统一裁决。
- *
- * @param {string} text
- * @returns {{ok:boolean, entries:Array<{op:string, path:string, content:string}>, error:string}}
- */
-export function parseApplyPatch(text) {
-  const raw = asString(text);
-  if (raw.trim().length === 0) return { ok: false, entries: [], error: 'empty' };
-  const lines = raw.split(/\r?\n/);
-  if (!lines.some((line) => /^\*\*\* Begin Patch\s*$/.test(line))) {
-    return { ok: false, entries: [], error: 'missing-begin' };
-  }
-  if (!lines.some((line) => /^\*\*\* End Patch\s*$/.test(line))) {
-    return { ok: false, entries: [], error: 'missing-end' };
-  }
-
-  const entries = [];
-  let current = null;
-  let previous = null;
-  for (const line of lines) {
-    if (/^\*\*\* Begin Patch\s*$/.test(line) || /^\*\*\* End Patch\s*$/.test(line)) {
-      current = null;
-      continue;
-    }
-    const fileOp = /^\*\*\* (Add|Update|Delete) File:\s*(.*)$/.exec(line);
-    if (fileOp !== null) {
-      const path = fileOp[2].trim();
-      if (path.length === 0) return { ok: false, entries: [], error: 'empty-path' };
-      if (entries.length >= MAX_APPLY_PATCH_ENTRIES) return { ok: false, entries: [], error: 'too-many' };
-      current = { op: fileOp[1].toLowerCase(), path, content: [] };
-      entries.push(current);
-      previous = current;
-      continue;
-    }
-    const move = /^\*\*\* Move to:\s*(.*)$/.exec(line);
-    if (move !== null) {
-      const path = move[1].trim();
-      if (path.length === 0) return { ok: false, entries: [], error: 'empty-path' };
-      const anchor = previous;
-      if (anchor === null || (anchor.op !== 'update' && anchor.op !== 'add')) {
-        return { ok: false, entries: [], error: 'move-without-anchor' };
-      }
-      if (entries.length >= MAX_APPLY_PATCH_ENTRIES) return { ok: false, entries: [], error: 'too-many' };
-      // 真实格式里 `*** Move to:` 紧跟在 `*** Update File:` 之后、hunk 之前，
-      // 因此「源段落本身没有 hunk」是合法的：改动行属于 move 段落。
-      anchor.movedTo = path;
-      current = { op: 'move', path, content: [] };
-      entries.push(current);
-      previous = current;
-      continue;
-    }
-    if (line.startsWith('*** ')) return { ok: false, entries: [], error: 'unknown-marker' };
-    if (current !== null) current.content.push(line);
-  }
-
-  if (entries.length === 0) return { ok: false, entries: [], error: 'no-operations' };
-  for (const entry of entries) {
-    if (entry.op !== 'add' && entry.op !== 'update') continue;
-    if (asString(entry.movedTo).length > 0) continue; // 源段落被整体移动：改动行在 move 段落里
-    const body = entry.content.filter((line) => line.trim().length > 0);
-    if (body.length === 0) return { ok: false, entries: [], error: 'empty-hunk' };
-  }
-  return {
-    ok: true,
-    error: '',
-    entries: entries.map((entry) => ({
-      op: entry.op,
-      path: entry.path,
-      content: entry.content.join('\n'),
-    })),
-  };
-}
+// `patchTextOf` / `parseApplyPatch` 已下沉至 `../core/patch-parser.mjs`（单一事实源），
+// 由文件顶部 import 本地使用并再导出，不在本文件保留第二份解析实现。
 
 /** 补丁条目 → 送审调用（Add/Update/Move 走文件写入；Delete 合成 POSIX `rm -rf --` 走命令裁决）。 */
 function patchCallsOf(entry) {
@@ -876,8 +787,8 @@ export function readHookConfig(configPath, options = {}) {
 
 // ── 9. 配置片段生成 ────────────────────────────────────
 
-/** 默认 bin 名（由入口包卡在 `package.json` 的 `bin` 里声明为 `dsh-guardian-hook`）。 */
-const DEFAULT_BIN = 'dsh-guardian-hook';
+/** 默认 bin 名：新安装用 `saving-your-ass-hook`；`package.json` 的 `bin` 同时保留旧名 `dsh-guardian-hook` 作兼容别名（同一入口）。 */
+const DEFAULT_BIN = 'saving-your-ass-hook';
 
 /** Claude Code matcher：覆盖全部会被判定面的工具（大小写敏感的真实工具名）。 */
 const CLAUDE_MATCHER = 'Bash|PowerShell|Read|Write|Edit|MultiEdit|NotebookEdit';

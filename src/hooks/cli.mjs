@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// src/hooks/cli.mjs — `dsh-guardian-hook` 可执行入口（薄 stdin/stdout 包装，零第三方依赖）。
+// src/hooks/cli.mjs — `saving-your-ass-hook`（兼容旧名 `dsh-guardian-hook`）可执行入口（薄 stdin/stdout 包装，零第三方依赖）。
 //
 // 职责只有四件：读参数 → 有界读 stdin → 调 `./adapter.mjs` → 写 stdout。
 // 一切判定都在 `adapter.mjs` → `../core/evaluate.mjs` 那条链上，本文件不复述任何规则。
@@ -16,7 +16,7 @@
 //   超限 / 超时 / 空输入 / 非法 JSON 一律 fail-closed 输出 deny，绝不把不确定输入当放行。
 
 import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 
 import {
   HOOK_HOSTS,
@@ -31,13 +31,13 @@ import {
 /** stdin 等待上限默认值（毫秒）。宿主写满输入就会关管道，正常情况下远小于这个数。 */
 export const HOOK_DEFAULT_STDIN_TIMEOUT_MS = 8000;
 
-const USAGE = `用法: dsh-guardian-hook [选项]
+const USAGE = `用法: saving-your-ass-hook [选项]（旧名 dsh-guardian-hook 仍可用，为兼容保留）
 
   --host <name>          宿主：claude-code（别名 claude）/ codex（默认按环境与工具名推断）
   --mode <mode>          档位：balanced（默认）/ strict / observe，覆盖配置文件里的档位
   --config <path>        读取守卫配置文件（只消费其中的 mode）
   --print-config         打印可直接粘贴的 hooks 配置片段后退出（配 --host 只打印该宿主）
-  --bin <name>           --print-config 用的命令名（默认 dsh-guardian-hook）
+  --bin <name>           --print-config 用的命令名（默认 saving-your-ass-hook）
   --stdin-timeout <ms>   等待 stdin 的上限，默认 ${HOOK_DEFAULT_STDIN_TIMEOUT_MS}，0 表示不限
   -h, --help             显示本帮助
 
@@ -251,16 +251,29 @@ export async function runHookCli(argv = [], io = {}) {
   return 0;
 }
 
-/** 本文件是否被直接执行（而不是被 import）。Windows 路径大小写不敏感，比较前统一小写。 */
-function isMainModule() {
-  const entry = process.argv[1];
+/** 本文件被当作 bin 直接执行时可能出现的入口文件名（npm 的 POSIX 符号链接名 = package.json 的 bin 名）。 */
+// 只收**本包声明的 bin 名**：`cli.mjs` 这种通用名绝不能进来——否则任何同名脚本 import 本模块时
+// 都会误判成「被直接执行」而跑起 CLI 主体（直接执行本文件的情况由同路径比较覆盖）。
+const SELF_ENTRY_BASENAMES = new Set(['saving-your-ass-hook', 'dsh-guardian-hook']);
+
+/**
+ * `argv[1]` 是否就是本文件（纯函数，供测试直接驱动）。
+ * ① 同一路径（Windows 大小写不敏感）；② 入口最后一段是已知 bin 名 —— POSIX 安装时
+ * `node_modules/.bin/<name>` 是符号链接，`resolve()` 不跟随链接，只能按名字认。
+ */
+export function matchesSelfEntry(entry, selfPath, platform = process.platform) {
   if (typeof entry !== 'string' || entry === '') return false;
-  const self = fileURLToPath(import.meta.url);
   const normalize = (value) => {
     const text = resolve(value);
-    return process.platform === 'win32' ? text.toLowerCase() : text;
+    return platform === 'win32' ? text.toLowerCase() : text;
   };
-  return normalize(entry) === normalize(self);
+  if (normalize(entry) === normalize(selfPath)) return true;
+  return SELF_ENTRY_BASENAMES.has(basename(entry));
+}
+
+/** 本文件是否被直接执行（而不是被 import）。 */
+function isMainModule() {
+  return matchesSelfEntry(process.argv[1], fileURLToPath(import.meta.url));
 }
 
 if (isMainModule()) {

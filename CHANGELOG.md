@@ -5,7 +5,144 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.0.0] - 2026-12-17
+
+### Added
+
+- **HostSafe R-5 port — MSYS path and bypass handling.** `//c/` and
+  `/cygdrive/` drive-letter forms are now normalized like any other Windows
+  path, while MSYS paths that cannot be mapped to an absolute host path stay
+  fail-closed. Four bypass families are covered: .NET/CIM process invocation,
+  fully-qualified and indirect PowerShell invocation, junction/symlink targets
+  moved out of the guarded root, and re-entry through `wsl` / `perl`.
+- **Credential-exfiltration detection (five classes).** Scanning now covers
+  `.env` files sent to the network, whole-environment dumps, secret environment
+  variables sent to public endpoints, credentials smuggled out through
+  packaging/encoding and DNS exfiltration, and Firefox `logins.json` /
+  `key4.db` access. The module is wired into the main scan link.
+- **Mirai Free compatibility — legitimate git worktrees.** Same-repository
+  worktrees are identified by triple bidirectional registration, so a worktree
+  is neither mistaken for a forged `.git` pointer that expands the guarded
+  root, nor wrongly seen as outside the workspace by a Mirai teammate working
+  in its own checkout.
+
+### Changed
+
+- **`apply_patch` parsing has a single source of truth.** Parsing moved to
+  `src/core/patch-parser.mjs`: `*** Add File`, `*** Update File` (including
+  `*** Move to`), `*** Delete File`, the `*** End of File` anchor, malformed
+  patches fail closed, and the entry count is capped at 200.
+- **DSH compatibility range widened.** `engines.dsh` and all six `dsh-*` peers
+  now accept `>=0.2.2-rc.5 <0.4.0-0` instead of an rc.5-only range.
+- **Licence switched to FSL-1.1-MIT.** The published `0.1.0` stays MIT
+  permanently; the current work is FSL-1.1-MIT, and a new release-audit guard
+  enforces the switch across the published file set.
+
+### Compatibility
+
+- Covered against `@deepseek-ai/dsh@0.2.2-rc.5` and
+  `@deepseek-ai/dsh@0.3.0-rc.3` by this candidate. The runtime test bootstrap
+  now supplies the `SessionProjections` dependency expected by 0.3.0-rc.3, and
+  the full suite reported 1,395 tests with 0 failures and 0 skipped on each
+  kernel; the bare run reported 1,392 passes, 0 failures, and 3 explicit skips
+  for environment-dependent cases. The same code tree was then re-run on a
+  second, clean Windows machine under Node `v24.18.0`, `v22.23.3` and
+  `v20.20.2`: each run reported 1,392 passes, 0 failures and the same 3
+  environment-dependent skips.
+- 0.3.0-rc.3 has been verified by a full suite run on a real rc3 runtime
+  (1,395 tests, 0 failures, 0 skipped) and by an isolated-host same-install
+  end-to-end run. Same-install of the full plugin set under a complete
+  `dsh web` host with mirai-free is still unverified.
+
+### Planned
+
+- Next version only: `terminal_send`, persistent HostSafe state (`hs-persist`)
+  and indirect-invocation analysis (`hs-indirect`).
+
+## [1.0.0-rc.1] - 2026-12-06
+
+### Added
+
+- **One script execution closure per call.** Script scanning now returns the
+  bytes that will actually run as a single closure: every member carries
+  `path`, `canonicalKey`, `lang`, `bytes` and SHA-256, together with a `complete`
+  flag and structured failure reasons. The HostSafe compatibility bridge
+  consumes that closure instead of rebuilding the set with a second filesystem
+  pass, and the old 64-read truncation is gone.
+- **Per-call scan budget and pure scan cache.** Closure scanning is bounded to
+  16 MiB and 10 s per call; results are cached by content SHA-256 + language +
+  scanner version, capped at 64 entries, and cache hits still count toward the
+  budget.
+- **Native one-time approval.** When DSH exposes an approval service, an `ask`
+  verdict now asks the host natively instead of failing closed. A permit is
+  written only for `allowed-once`, bound to that single `exec` and a
+  deterministic fingerprint (arguments, cwd, env, mode, policy inputs and the
+  closure hashes), and is consumed exactly once by the synchronous guard, which
+  re-evaluates the call first. A changed input, a missing service, a subagent
+  caller or a non-balanced mode keeps the call denied.
+- **Precision de-noise for missing scripts.** A plain, rooted, single script
+  invocation such as `bash ./build.sh` is no longer denied merely because the
+  file is absent: a `readFile` `ENOENT` is only a candidate, and the same
+  injected `fsApi` must independently confirm `ENOENT`/`ENOTDIR` through `stat`.
+  If `stat` succeeds, is unavailable, or fails for any other reason, the verdict
+  stays closed. Bare names, background/subshell forms, command chains,
+  write-related forms and unmappable MSYS paths remain denied.
+- **Protected test cleanup helper.** `test/fs-cleanup.mjs` refuses to delete a
+  real home directory, `DSH_HOME`, the cwd, a drive root, an ancestor or a
+  symlink target, and only removes directories it registered itself.
+- **Unified local module specifiers.** Relative paths and local `file:` URLs
+  resolve to the same canonical key and SHA-256; `data:`, UNC, remote
+  authorities and unmappable MSYS paths stay fail-closed.
+- `saving-your-ass-hook` binary. The older name `dsh-guardian-hook` is kept as a
+  compatibility alias pointing at the same entry, so existing hook configs keep
+  working; new installs should use `saving-your-ass-hook`, which is also what
+  `--print-config` now prints by default. The npm package name is unchanged.
+- Case study `docs/CASE-STUDIES.md` (C-001): a test cleanup helper wiped a real
+  host home directory after the run was switched to `node -e "import(...)"`.
+
+### Changed
+
+- Local modules loaded by a script are now part of the script closure by default:
+  ESM static `import … from` / `import '…'` / `export … from`, plus literal
+  `import('./x.mjs')` / `require('./x.js')`. Only local files (relative or
+  absolute paths) are followed; `node:` built-ins, bare package names and
+  `node_modules` paths are skipped. Module loads have their own budget of 384
+  files (`MAX_STATIC_CLOSURE_FILES`) and do not count toward script-call depth;
+  when the module graph exceeds it, or a loaded module is larger than the
+  per-file byte budget, the verdict is `ask` (`script-static-budget-exceeded`),
+  never `allow`. Script calls (another interpreter running another file) keep the
+  16-file / depth-4 budget and still deny when exceeded. Pass
+  `followStaticImports: false` to the evaluator to opt out.
+- Inline code (`node -e` / `--eval` / `-p` / `--print`) that loads a local module
+  through a non-literal argument (`import(p)`, `require(process.argv[1])`) is now
+  denied as a dynamic target, the same as `node $X`.
+- PowerShell redirection targets (`2>$null`, `2>&1`, `*>$null`, `>>$null`) are no
+  longer mistaken for deletion targets; the judgement is per operator, so a real
+  path redirect, `$null.evil` or a dangerous pipeline keeps its original verdict.
+
+### Compatibility
+
+- Verified against `@deepseek-ai/dsh@0.2.2-rc.5` and
+  `@deepseek-ai/dsh@0.3.0-rc.3` — the seam tests load
+  `@deepseek-ai/cordis` and `@deepseek-ai/dsh-tools` from each runtime — with
+  Node `v24.24.0`.
+- Node 20 and Node 22 remain supported targets for the loader, but this
+  candidate was not re-run on them.
+
+### Notes
+
+- Following module graphs makes large ESM entry points slower to check (about
+  3–5 s for ~200 modules in our measurements) and surfaces findings inside
+  imported modules, such as recursive deletes with variable targets.
+
+### Known limitations of this candidate
+
+- The native approval path is pinned against real Cordis `tools/pre-execute` and
+  `tools.guard` seams, but the interactive approval UI and its timing were not
+  exercised; that is a later verification stage.
+- Upgrading from the published `0.1.0` package, and rolling back to it with
+  existing configuration and vault entries, have not been verified yet.
+- Linux full-suite and packaging acceptance have not been run for this candidate.
 
 ## [0.1.0] - 2026-11-27
 

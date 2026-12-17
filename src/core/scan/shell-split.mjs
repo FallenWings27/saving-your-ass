@@ -36,6 +36,7 @@ import {
   normalizeUnicode,
   unquoteToken,
 } from './common.mjs';
+import { languageOfInterpreterName } from '../interpreters.mjs';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 常量
@@ -44,14 +45,14 @@ import {
 /** heredoc 不动点迭代上限（超限即停：宁可少标正文，也不让切分变成平方级）。 */
 export const MAX_HEREDOC_PASSES = 16;
 
-/** 解释器 → 语言。heredoc / `-c` / `-e` 的真实目标语言由这张表决定。 */
-const INTERPRETER_LANG = Object.freeze({
-  python: 'python', python3: 'python', python2: 'python', py: 'python', pythonw: 'python',
-  node: 'node', nodejs: 'node', deno: 'node', bun: 'node', tsx: 'node', ts: 'node',
-  pwsh: 'powershell', powershell: 'powershell',
-  bash: 'posix', sh: 'posix', zsh: 'posix', dash: 'posix', ksh: 'posix', ash: 'posix', fish: 'posix',
-  cmd: 'cmd', wsl: 'posix',
-  perl: 'other', ruby: 'other', php: 'other', lua: 'other',
+/**
+ * heredoc / `-c` / `-e` 的真实目标语言：解释器那半边**只**来自 `src/core/interpreters.mjs`
+ * （`languageOfInterpreterName()`，版本化别名 `python3.12` / `node18` 与 `python3` / `node` 同语言）。
+ * 本表只留「不是解释器但有语言语义的正文生产/消费程序」——数据通道（`cat`/`tee`/`git`/…）与少数
+ * 不在解释器档案里的语言名（`pythonw`/`fish`/`wsl`/`ts`/`lua`）；它们不参与裁决，也不会与解释器名单漂移。
+ */
+const NON_INTERPRETER_LANG = Object.freeze({
+  pythonw: 'python', fish: 'posix', wsl: 'posix', ts: 'node', lua: 'other',
   cat: 'data', tee: 'data', git: 'data', jq: 'data', sqlite3: 'data', psql: 'data', mysql: 'data', gh: 'data',
 });
 
@@ -181,7 +182,7 @@ export const positionalTargets = (args) => args.filter((arg) => arg.isFlag !== t
 export function languageOfInterpreter(name) {
   const base = commandNameOf(name);
   if (base.length === 0) return null;
-  return INTERPRETER_LANG[base] ?? null;
+  return languageOfInterpreterName(base) ?? NON_INTERPRETER_LANG[base] ?? null;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -335,7 +336,7 @@ export function extractHeredocs(text, lang = 'posix') {
           quoted: opener.quote !== null,
           strip: opener.strip,
           program,
-          lang: program === null ? null : (INTERPRETER_LANG[program] ?? null),
+          lang: program === null ? null : languageOfInterpreterName(program) ?? NON_INTERPRETER_LANG[program] ?? null,
           body: source.slice(bodyStart, terminatorStart),
           startLine: bodyFrom + 1,
           endLine: terminator < 0 ? starts.length : terminator + 1,

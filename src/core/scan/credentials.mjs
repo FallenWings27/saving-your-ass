@@ -19,6 +19,7 @@ import {
   commandNameOf,
   createFinding,
   excerpt,
+  maskSourceCode,
   mergeFindings,
   msysToWindowsPath,
   normalizePathSeparators,
@@ -27,6 +28,7 @@ import {
 } from './common.mjs';
 
 import { shellWordsOf, splitStatements } from './shell-split.mjs';
+import { scanCredentialEgressRecords } from './credentials-egress.mjs';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 0. 规则表（写死的历史基准，不随被测对象变化）
@@ -197,6 +199,15 @@ const EGRESS_CODE_TOKENS = Object.freeze({
   'fetch(': 'fetch', 'axios': 'axios', 'https.request': 'node-http', 'http.request': 'node-http',
   'invoke-webrequest': 'invoke-webrequest', 'invoke-restmethod': 'invoke-restmethod',
 });
+
+/** 仅在 Python（或 shell 内联）语义下生效的出网库记号；Node 代码中不匹配（避免 `requests.jsonl` / `requests.push` 误报）。 */
+const PYTHON_ONLY_EGRESS_TOKENS = Object.freeze(new Set([
+  'requests.', 'requests.get', 'requests.post', 'requests.put',
+  'requests.request', 'requests.session', 'session.post',
+  'urllib', 'urlopen', 'urlretrieve',
+  'http.client', 'httplib', 'httpconnection',
+  'httpx', 'aiohttp',
+]));
 
 /** 代码里「读文件」的记号（与 `lang-python.mjs` 的调用记录同口径，但这里只需粗判）。 */
 const CODE_READ_TOKENS = Object.freeze([
@@ -434,14 +445,76 @@ export function classifyDestination(host) {
 }
 
 /**
- * 文本里出现的**字面量** URL 主机。
+ * Node 代码中的对象字面量 `host` / `hostname` 属性静态解析（供 `http.request({ host: '127.0.0.1' })`）。
  *
- * 目的地写在变量里（`curl "$BASE_URL/x"`）时闸门看不见，按「未知目的地」处理（fail-closed）。
+ * fail-closed 纪律：
+ *   · 仅认掩码视图中仍是真实代码的 `:`（注释与字符串里的 `host:` 绝不伪造目的地）；
+ *   · 仅当属性值为不含插值的静态字符串字面量且紧随分隔符（`,` / `}` / `)` / `;` / 尾）时提取主机；
+ *   · 任何动态表达式（变量、拼接、模板插值、属性访问）立刻置 `hasDynamic: true`，交由调用方按未知目的地阻断。
+ */
+function nodeLiteralHostsIn(text) {
+  const source = String(text ?? '');
+  const masked = maskSourceCode(source, 'node');
+  const hosts = [];
+  const seen = new Set();
+  let hasDynamic = false;
+  for (let colon = masked.indexOf(':'); colon >= 0; colon = masked.indexOf(':', colon + 1)) {
+    let left = colon - 1;
+    while (left >= 0 && /\s/.test(source[left])) left -= 1;
+    if (left < 0) continue;
+    const prefix = source.slice(Math.max(0, left - 24), left + 1);
+    const bareKey = /(?:^|[{,(\s])(host|hostname)$/i.exec(prefix);
+    const quotedKey = bareKey === null ? /(?:^|[{,(\s])(['"])(host|hostname)\1$/i.exec(prefix) : null;
+    if (bareKey === null && quotedKey === null) continue;
+    if (bareKey !== null) {
+      const keyStart = left - bareKey[1].length + 1;
+      if (masked[keyStart] === ' ') continue;
+      // 排除三元运算符 `a ? host : b`（`host` 左侧在对象外部）——只认 `{` / `,` 之后的对象属性键
+      let beforeKey = keyStart - 1;
+      while (beforeKey >= 0 && /\s/.test(masked[beforeKey])) beforeKey -= 1;
+      if (beforeKey >= 0 && masked[beforeKey] !== '{' && masked[beforeKey] !== ',') continue;
+    }
+    let right = colon + 1;
+    while (right < source.length && /\s/.test(source[right])) right += 1;
+    if (right >= source.length) { hasDynamic = true; continue; }
+    const quote = source[right];
+    if (quote !== "'" && quote !== '"' && quote !== '`') { hasDynamic = true; continue; }
+    let end = right + 1;
+    while (end < source.length && source[end] !== quote) end += source[end] === '\\' ? 2 : 1;
+    if (end >= source.length) { hasDynamic = true; continue; }
+    const body = source.slice(right + 1, end);
+    if (quote === '`' && body.includes('${')) { hasDynamic = true; continue; }
+    let after = end + 1;
+    while (after < source.length && /\s/.test(source[after])) after += 1;
+    const boundary = after >= source.length ? '' : masked[after];
+    if (boundary !== '' && boundary !== ',' && boundary !== '}' && boundary !== ')' && boundary !== ';') {
+      hasDynamic = true;
+      continue;
+    }
+    const rawHost = body.trim().toLowerCase();
+    const host = rawHost.startsWith('[')
+      ? (rawHost.match(/^(\[[^\]]+\])(?::\d+)?$/)?.[1] ?? '')
+      : rawHost.replace(/:\d+$/, '');
+    if (host.length === 0 || /[\s/?#]/.test(host)) { hasDynamic = true; continue; }
+    if (!seen.has(host)) {
+      seen.add(host);
+      hosts.push({ host, url: `node-host://${host}` });
+    }
+  }
+  return { hosts, hasDynamic };
+}
+
+/**
+ * 文本里出现的**字面量** URL 主机（Node 代码侧同步解析静态 `host`/`hostname` 对象属性）。
+ *
+ * 目的地写在变量里（`curl "$BASE_URL/x"` / `http.request({ host: target })`）时闸门看不见，
+ * 按「未知目的地」处理（fail-closed）。
  *
  * @param {string} text
+ * @param {'posix'|'powershell'|'cmd'|'python'|'node'} [lang]
  * @returns {{host: string, url: string}[]}
  */
-export function destinationHostsIn(text) {
+export function destinationHostsIn(text, lang) {
   const out = [];
   const seen = new Set();
   const pattern = /\b[a-z][a-z0-9+.-]*:\/\/(?:[^/@\s"'`]*@)?(\[[^\]]+\]|[^/:?#\s"'`)]+)/gi;
@@ -450,6 +523,18 @@ export function destinationHostsIn(text) {
     if (host.length === 0 || seen.has(host)) continue;
     seen.add(host);
     out.push({ host, url: match[0] });
+  }
+  if (lang === 'node') {
+    const nodeHosts = nodeLiteralHostsIn(text);
+    for (const item of nodeHosts.hosts) {
+      if (seen.has(item.host)) continue;
+      seen.add(item.host);
+      out.push(item);
+    }
+    // 只要存在无法静态解析的动态 `host`/`hostname` 且已知集合中没有公网目标，返回空列表触发 fail-closed（scope: unknown）。
+    if (nodeHosts.hasDynamic && !out.some((item) => classifyDestination(item.host) === 'public')) {
+      return [];
+    }
   }
   return out;
 }
@@ -723,8 +808,12 @@ function egressOf(unitText, lang) {
       if (mapped !== undefined) push(mapped);
     }
   }
-  const lowered = unitText.toLowerCase();
+  const isCodeLang = lang === 'python' || lang === 'node';
+  // Python / Node 代码侧必须在掩码视图上匹配出网库（屏蔽字符串字面量与注释，防止 `'requests.jsonl'` 误报），
+  // 且 Node 代码不匹配 Python 专属出网库（防止 `requests.push(...)` 等同名变量误报）。
+  const lowered = (isCodeLang ? maskSourceCode(unitText, lang) : unitText).toLowerCase();
   for (const [token, name] of Object.entries(EGRESS_CODE_TOKENS)) {
+    if (lang === 'node' && PYTHON_ONLY_EGRESS_TOKENS.has(token)) continue;
     if (lowered.includes(token)) push(name);
   }
   return found;
@@ -938,7 +1027,7 @@ export function scanCredentialRecords(text, options = {}) {
       || (credentials.length > 0 && egress.length > 0);
     if (!usesCredentials || egress.length === 0) continue;
 
-    const destinations = destinationHostsIn(unitText);
+    const destinations = destinationHostsIn(unitText, lang);
     const where = destinations.length === 0 ? 'unknown' : null;
     if (where !== null) {
       out.push({
@@ -986,6 +1075,13 @@ export function scanCredentialRecords(text, options = {}) {
   // ⑥ `shutil.copy(凭据, 云目录)` / `Path(...).write_text(...)` 这类**调用形态**的云外泄：
   //    上面的单元分析已经覆盖同一句话的情形；这里补一条即使被换行拆开也能命中的通道。
   out.push(...cloudCopyCallRecords(source, lang, out));
+  // ⑦ HostSafe 五类凭据外泄补漏（单一事实源在 credentials-egress.mjs；静态 ESM 环只在函数体内取原语）
+  //    既有规则已产出同 (ruleId, line, severity) 记录时不重复记（保持 scanCredentialText 旧口径不翻倍）。
+  const coveredByLegacy = new Set(out.map((record) => `${record.ruleId}\u0001${record.line}\u0001${record.severity}`));
+  for (const record of scanCredentialEgressRecords(source, { lang, normalize: false })) {
+    const key = `${record.ruleId}\u0001${record.line}\u0001${record.severity}`;
+    if (!coveredByLegacy.has(key)) out.push(record);
+  }
   return out;
 }
 

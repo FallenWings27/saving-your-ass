@@ -1,6 +1,6 @@
 {
   "name": "saving-your-ass",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Reins for full-access AI agents: protect your hard drive, personal files, and credentials without OS sandbox lockouts or unreadable script-review popups.",
   "author": "FallenWings27",
   "homepage": "https://github.com/FallenWings27/saving-your-ass#readme",
@@ -28,6 +28,7 @@
     "./package.json": "./package.json"
   },
   "bin": {
+    "saving-your-ass-hook": "./src/hooks/cli.mjs",
     "dsh-guardian-hook": "./src/hooks/cli.mjs"
   },
   "files": [
@@ -64,19 +65,19 @@
     "vault",
     "data-protection"
   ],
-  "license": "MIT",
+  "license": "FSL-1.1-MIT",
   "engines": {
     "node": ">=20",
-    "dsh": ">=0.2.0-rc.1"
+    "dsh": ">=0.2.2-rc.5 <0.4.0-0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.2",
-    "@deepseek-ai/dsh-client-locale": ">=0.2.0-rc.1 || >=0.2.1-rc.1 || >=0.2.2-rc.1",
-    "@deepseek-ai/dsh-client-ui-plugin-manager": ">=0.2.0-rc.1 || >=0.2.1-rc.1 || >=0.2.2-rc.1",
-    "@deepseek-ai/dsh-client-ui-renderer": ">=0.2.0-rc.1 || >=0.2.1-rc.1 || >=0.2.2-rc.1",
-    "@deepseek-ai/dsh-client-ui-settings": ">=0.2.0-rc.1 || >=0.2.1-rc.1 || >=0.2.2-rc.1",
-    "@deepseek-ai/dsh-settings": ">=0.2.0-rc.1 || >=0.2.1-rc.1 || >=0.2.2-rc.1",
-    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.1 || >=0.2.1-rc.1 || >=0.2.2-rc.1",
+    "@deepseek-ai/dsh-client-locale": ">=0.2.2-rc.5 <0.4.0-0",
+    "@deepseek-ai/dsh-client-ui-plugin-manager": ">=0.2.2-rc.5 <0.4.0-0",
+    "@deepseek-ai/dsh-client-ui-renderer": ">=0.2.2-rc.5 <0.4.0-0",
+    "@deepseek-ai/dsh-client-ui-settings": ">=0.2.2-rc.5 <0.4.0-0",
+    "@deepseek-ai/dsh-settings": ">=0.2.2-rc.5 <0.4.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.5 <0.4.0-0",
     "@deepseek-ai/schemastery": "^3.18.4",
     "react": "^18.2.0 || ^19.0.0"
   },
@@ -124,7 +125,8 @@
     },
     "compatibility": {
       "dshReleases": {
-        "0.2.2-rc.1": "verified"
+        "0.2.2-rc.5": "verified",
+        "0.3.0-rc.3": "verified"
       }
     }
   }

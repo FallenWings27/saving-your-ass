@@ -12,6 +12,7 @@ import {
   argsOf, hasAnyFlag, isDryRun, positionalTargets, shellWordsOf, shortFlagChars, splitStatements,
 } from './shell-split.mjs';
 import { createScanContext, packageRunnerFindings } from './shell-npm.mjs';
+import { interpreterProfileOf } from '../interpreters.mjs';
 
 // npm/pnpm/yarn 展开与 monorepo workspace 的公开常量原样重导出（外部契约不变）。
 export { MAX_NPM_EXPAND_DEPTH, MAX_NPM_SCRIPTS, NPM_SCRIPT_RUNNERS } from './shell-npm.mjs';
@@ -92,44 +93,28 @@ const STORAGE_VOLUME_CMDLETS = new Set(['format-volume', 'clear-disk', 'initiali
  * 否则 `node -r ./evil.js good.js` 会静默漏读 `./evil.js`。各表写死上限由下方 Object.freeze + 长度断言守着。
  */
 const NODE_VALUE_FLAGS = Object.freeze([
-  '-c', '--conditions', '--test-name-pattern', '--test-reporter', '--test-timeout',
+  '-C', '--conditions', '--test-name-pattern', '--test-reporter', '--test-timeout',
   '--max-old-space-size', '--env-file', '--title',
 ]);
-const PYTHON_VALUE_FLAGS = Object.freeze(['-x', '-w', '-q', '--check-hash-based-pycs']);
-const POWERSHELL_VALUE_FLAGS = Object.freeze([
-  '-executionpolicy', '-ep', '-workingdirectory', '-wd', '-outputformat', '-of',
-  '-inputformat', '-if', '-windowstyle', '-w',
+/**
+ * 会在 `node -c/--check` 语法检查阶段前/同时执行代码的预加载与内联旗标（闭集）。
+ * 只要在 `--` 之前出现任一项（含 `--flag=val` 或短组合旗标），绝不得豁免语法检查。
+ */
+const NODE_SYNTAX_CHECK_BLOCKERS = Object.freeze([
+  '-r', '--require', '--import', '--loader', '--experimental-loader',
+  '-e', '--eval', '-p', '--print', '--test-preload',
 ]);
-const POSIX_SHELL_VALUE_FLAGS = Object.freeze(['-o', '+o']);
-
-/** 解释器 → 内联 flag、脚本子命令、配置型带值旗标与目标语言（供 `index.mjs` 递归入 inline 扫描）。 */
-const INTERPRETERS = Object.freeze({
-  node: { lang: 'node', inline: ['-e', '--eval', '-p', '--print'], valueFlags: NODE_VALUE_FLAGS },
-  nodejs: { lang: 'node', inline: ['-e', '--eval', '-p', '--print'], valueFlags: NODE_VALUE_FLAGS },
-  tsx: { lang: 'node', inline: ['-e', '--eval'], valueFlags: NODE_VALUE_FLAGS },
-  'ts-node': { lang: 'node', inline: ['-e', '--eval'], valueFlags: NODE_VALUE_FLAGS },
-  tsnode: { lang: 'node', inline: ['-e', '--eval'], valueFlags: NODE_VALUE_FLAGS },
-  bun: { lang: 'node', inline: ['-e', '--eval'], valueFlags: NODE_VALUE_FLAGS },
-  deno: { lang: 'node', inline: ['eval'], inlineSubcommands: ['eval'], scriptSubcommands: ['run'], valueFlags: NODE_VALUE_FLAGS },
-  python: { lang: 'python', inline: ['-c'], valueFlags: PYTHON_VALUE_FLAGS },
-  python2: { lang: 'python', inline: ['-c'], valueFlags: PYTHON_VALUE_FLAGS },
-  python3: { lang: 'python', inline: ['-c'], valueFlags: PYTHON_VALUE_FLAGS },
-  py: { lang: 'python', inline: ['-c'], valueFlags: PYTHON_VALUE_FLAGS },
-  perl: { lang: 'other', inline: ['-e', '-E'] },
-  ruby: { lang: 'other', inline: ['-e'] },
-  php: { lang: 'other', inline: ['-r'] },
-  pwsh: { lang: 'powershell', inline: ['-command', '-c'], scriptSubcommands: ['-file'], valueFlags: POWERSHELL_VALUE_FLAGS },
-  powershell: { lang: 'powershell', inline: ['-command', '-c'], scriptSubcommands: ['-file'], valueFlags: POWERSHELL_VALUE_FLAGS },
-  bash: { lang: 'posix', inline: ['-c'], valueFlags: POSIX_SHELL_VALUE_FLAGS },
-  sh: { lang: 'posix', inline: ['-c'], valueFlags: POSIX_SHELL_VALUE_FLAGS },
-  zsh: { lang: 'posix', inline: ['-c'], valueFlags: POSIX_SHELL_VALUE_FLAGS },
-  dash: { lang: 'posix', inline: ['-c'], valueFlags: POSIX_SHELL_VALUE_FLAGS },
-  ksh: { lang: 'posix', inline: ['-c'], valueFlags: POSIX_SHELL_VALUE_FLAGS },
-  ash: { lang: 'posix', inline: ['-c'], valueFlags: POSIX_SHELL_VALUE_FLAGS },
-  // `restAsBody`: /c /k 之后的所有实参都是**内联正文**（cmd 的 `/c` 不是脚本路径）。
-  // 同时认 MSYS 的 `//c` / `//k` 双斜杠形态（Git Bash 把 `/c` 翻成路径 `C:/`，命令里写 `//c` 才是真的 `/c`）。
-  cmd: { lang: 'cmd', inline: ['/c', '/k', '//c', '//k'], restAsBody: true },
-});
+/**
+ * 解释器档案与「版本化别名」的**唯一事实源**在 `src/core/interpreters.mjs`：本模块不再持有任何解释器名单，
+ * 只经 `interpreterProfileOf()` 取档案。`python3.12` / `node18` 这类带版本的形态与 `python3` / `node`
+ * 拿到的是**同一个档案对象**（`===`），所以「解释器 + 脚本路径」走的是完全相同的一条被审路径。
+ */
+const interpreterProfile = (name) => interpreterProfileOf(name);
+/**
+ * `node` 族判定（语法检查豁免与 `--require=` 预加载边只对 node 生效）。按**语言标签**判而不是按名字白名单：
+ * `node18` / `node20` 与 `node` / `nodejs` 是同一运行时，语言标签都是 `node`。
+ */
+const isNodeInterpreter = (name) => interpreterProfile(name)?.lang === 'node';
 
 /** 管道末端一旦是这些命令，上游内容就是「不透明执行体」（`curl … | bash`）。 */
 const PIPE_SINKS = new Set([
@@ -137,6 +122,13 @@ const PIPE_SINKS = new Set([
   'deno', 'python', 'python2', 'python3', 'py', 'perl', 'ruby', 'php', 'pwsh', 'powershell', 'cmd',
   'iex', 'invoke-expression', 'eval',
 ]);
+
+/**
+ * 管道末端是不是「不透明执行体」（`curl … | bash`）。**解释器一族一律走 `interpreters.mjs`**：
+ * 否则 `curl … | python3.12 -` / `… | node18 -` 这种带版本号的写法会因为不在硬编码名单里而整条漏掉
+ * （实测 HEAD 上两者都是 `allow`/`no-risk-detected`——版本化别名只写进闭包却不进管道判据，等于再造半份名单）。
+ */
+const isPipeSink = (name) => interpreterProfile(name) !== undefined || PIPE_SINKS.has(name);
 
 /** 上游是这些下载/解码器时，管道入解释器的证据特别清楚（用于消息措辞）。 */
 const PIPE_SOURCES = new Set(['curl', 'wget', 'base64', 'certutil', 'cat', 'type', 'echo', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod', 'get-content', 'gc']);
@@ -299,6 +291,19 @@ function isPsErrorActionValueArg(index, args) {
   return PS_ERROR_ACTION_VALUES.includes(arg.lower);
 }
 
+/**
+ * PowerShell output-redirection operators are not Remove-Item targets when they
+ * discard output to `$null` or copy a file descriptor. The match is deliberately
+ * limited to the operator token and, for spaced `$null`, its immediately adjacent
+ * target token; real paths and expressions such as `$null.evil` remain untouched.
+ */
+function powershellRedirectSkipCount(args, index) {
+  const raw = args[index]?.raw ?? '';
+  if (/^(?:[0-9*]?)>>?\$null$/i.test(raw) || /^(?:[0-9*]?)>>?&[0-9*]$/.test(raw)) return 1;
+  if (!/^(?:[0-9*]?)>>?$/.test(raw)) return 0;
+  return args[index + 1]?.value?.toLowerCase() === '$null' ? 2 : 0;
+}
+
 function deleteFindings(statement, lang) {
   const command = statement.command;
   if (command.length === 0 || !DELETE_COMMANDS.has(command)) return [];
@@ -322,19 +327,31 @@ function deleteFindings(statement, lang) {
   let memoryOnlyExempt = false;
   if (powershellArgs && lang === 'powershell') {
     const kept = [];
+    let hasMemoryOnlyTarget = false;
     // 必须在**完整 args** 上按原下标遍历：`-ErrorAction` 取值判定要看紧邻的前一个 flag，
     // 若用 positional-only 的下标去索引 args 会错位（`SilentlyContinue` 漏过滤）。
     for (let index = 0; index < args.length; index += 1) {
       const arg = args[index];
+      const redirectSkip = powershellRedirectSkipCount(args, index);
+      if (redirectSkip > 0) {
+        index += redirectSkip - 1;
+        continue;
+      }
       if (arg.isFlag === true) continue;
-      if (isPsMemoryProviderItem(arg.raw, lang)) continue;
-      if (isPsErrorActionValueArg(index, args)) continue;
+      if (isPsMemoryProviderItem(arg.raw, lang)) {
+        hasMemoryOnlyTarget = true;
+        continue;
+      }
+      if (isPsErrorActionValueArg(index, args)) {
+        hasMemoryOnlyTarget = true;
+        continue;
+      }
       kept.push(arg);
     }
     rawTargets = kept;
-    // 只有原本有位置目标、且过滤后为空，才算「内存提供程序单项」整体豁免；
-    // 原本就没有位置目标时仍走下方管道判断，保持既有语义不变。
-    memoryOnlyExempt = allPositional.length > 0 && kept.length === 0;
+    // 只有内存提供程序项或 -ErrorAction 枚举值被剔除后目标为空，才整体豁免；
+    // 仅剔除重定向 token 时仍走下方管道判断，不能吞掉危险管道。
+    memoryOnlyExempt = hasMemoryOnlyTarget && kept.length === 0;
   }
 
   if (rawTargets.length === 0) {
@@ -680,7 +697,7 @@ function pipelineFindings(statements, lang) {
   for (const group of groupPipelines(statements)) {
     if (group.length < 2) continue;
     const tail = group[group.length - 1];
-    if (!PIPE_SINKS.has(tail.command) || isDryRun(argsOf(tail, lang))) continue;
+    if (!isPipeSink(tail.command) || isDryRun(argsOf(tail, lang))) continue;
     // 静态语言族 + 静态字面量内联正文（`python -c "…"` / `node -e "…"`）由 interpreterFindings 抽出正文、
     // index.mjs 递归扫描并按正文风险定级；这里若再盲报 pipe-to-interpreter 就是把「数据管道 + 静态解析」误伤成红线。
     // 裸 stdin 执行、动态内联、非静态全覆盖族（bash/pwsh/perl…）一律不豁免，维持 critical。
@@ -706,7 +723,7 @@ function pipelineFindings(statements, lang) {
  *     `effectiveInterpreterArgs` 不会跳过它们，但它们的执行体不在扫描范围内 → 保底返回 false。
  */
 export function hasStaticScannedInlineCode(statement, lang) {
-  const spec = INTERPRETERS[statement.command];
+  const spec = interpreterProfile(statement.command);
   if (spec === undefined || (spec.lang !== 'python' && spec.lang !== 'node')) return false;
   const args = argsOf(statement, lang);
   if (isDryRun(args)) return false;
@@ -737,6 +754,57 @@ export function hasStaticScannedInlineCode(statement, lang) {
  *    绝不能被 `-X` 吞掉；③ `--` 之后停止按旗标解析，剩余 token 原样保留。
  * 预加载/内联执行旗标（-r/--require/-e/-c 等）不在 `spec.valueFlags` 里，永远不会被这里跳过。
  */
+function matchesValueFlag(flag, arg) {
+  // 大写单字母旗标（如 Node 的 `-C` / `--conditions`）必须区分大小写，
+  // 避免把小写的 `-c`（`--check` 语法检查布尔旗标）误当成带值旗标吞掉后续 token。
+  return /^-[A-Z]$/.test(flag) ? arg.value === flag : arg.lower === flag;
+}
+
+function isNodeSyntaxCheckBlocker(arg) {
+  if (arg.isFlag !== true) return false;
+  const lower = arg.lower;
+  for (const flag of NODE_SYNTAX_CHECK_BLOCKERS) {
+    if (lower === flag || lower.startsWith(`${flag}=`)) return true;
+  }
+  // 短组合旗标（如 `-rc` / `-ec` / `-pc`）：只要含 r / e / p 即可能预加载或执行代码，fail-closed。
+  if (/^-[a-z]{2,}$/.test(arg.value) && /[rep]/.test(arg.value.slice(1))) return true;
+  return false;
+}
+
+/**
+ * 判定 `node` / `nodejs` 调用是不是**纯语法检查**（`-c` / `--check`，不执行脚本正文）。
+ *
+ * 硬边界（fail-closed）：
+ *   1. `-c`（严格小写，`-C` 是 `--conditions`）或 `--check` 必须出现在 `--` 与首个位置脚本参数之前
+ *      （`node evil.mjs --check` 会真正执行 `evil.mjs`，`--check` 只是传给脚本的参数，绝不豁免）；
+ *   2. `--` 之前任意位置只要出现预加载或内联执行旗标（`-r`/`--require`/`--import`/`--loader`/
+ *      `--experimental-loader`/`-e`/`--eval`/`-p`/`--print`/`--test-preload` 及 `=` 形态），立刻返回 false。
+ */
+export function isNodeSyntaxCheckOnly(args, spec) {
+  const valueFlags = Array.isArray(spec?.valueFlags) ? spec.valueFlags : [];
+  let hasCheck = false;
+  let seenPositional = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg.raw === '--' || arg.value === '--') break;
+    if (isNodeSyntaxCheckBlocker(arg)) return false;
+    if (seenPositional) continue;
+    if (arg.value === '-c' || arg.value === '--check') {
+      hasCheck = true;
+      continue;
+    }
+    if (arg.isFlag === true) {
+      if (valueFlags.some((flag) => matchesValueFlag(flag, arg))) {
+        const next = args[index + 1];
+        if (next && !next.isFlag) index += 1;
+      }
+      continue;
+    }
+    seenPositional = true;
+  }
+  return hasCheck;
+}
+
 export function effectiveInterpreterArgs(args, spec) {
   const flags = Array.isArray(spec?.valueFlags) ? spec.valueFlags : [];
   if (flags.length === 0) return args;
@@ -753,7 +821,7 @@ export function effectiveInterpreterArgs(args, spec) {
       out.push(arg);
       continue;
     }
-    if (flags.includes(arg.lower)) {
+    if (flags.some((flag) => matchesValueFlag(flag, arg))) {
       const next = args[index + 1];
       // 仅当紧邻 token 是非 flag 的取值时才一起跳过；否则只吃旗标本身（P1-2）。
       if (next !== undefined && next.isFlag !== true) index += 1;
@@ -765,10 +833,15 @@ export function effectiveInterpreterArgs(args, spec) {
 }
 
 function interpreterFindings(statement, lang) {
-  const spec = INTERPRETERS[statement.command];
+  const spec = interpreterProfile(statement.command);
   if (spec === undefined) return [];
   const args = argsOf(statement, lang);
   if (isDryRun(args)) return [];
+  // 纯语法检查（`node --check x.mjs` / `node -c x.mjs`）：不执行脚本，不入闭包。
+  // 预加载/内联/后置 `--check` 均在 `isNodeSyntaxCheckOnly` 里 fail-closed 返回 false；
+  // 管道（`cat x | node --check`）与前导 `NODE_OPTIONS=` 仍由独立规则照常拦截。
+  if (isNodeInterpreter(statement.command)
+    && isNodeSyntaxCheckOnly(args, spec)) return [];
   // 统一位置视图：下面所有下标判定都消费同一份过滤结果，避免「内联看原 args、脚本看过滤后」的错位。
   const effective = effectiveInterpreterArgs(args, spec);
   const subIndex = effective.findIndex((arg) => arg.isFlag !== true);
@@ -823,38 +896,72 @@ function interpreterFindings(statement, lang) {
   }
 
   const inlineFlags = [...(spec.inline ?? []), ...((spec.inlineSubcommands ?? []).includes(subcommand) ? [subcommand] : [])];
-  const inlineIndex = effective.findIndex((arg) => inlineFlags.includes(arg.lower));
-  if (inlineIndex >= 0) {
-    const body = effective[inlineIndex + 1];
-    if (body === undefined) return [];
+  let inlineIndex = effective.findIndex((arg) => inlineFlags.includes(arg.lower));
+  let inlineFlagValue = inlineIndex >= 0 ? effective[inlineIndex].value : null;
+  let inlineBodyRaw = inlineIndex >= 0 ? effective[inlineIndex + 1]?.raw : undefined;
+  if (inlineIndex < 0) {
+    for (let idx = 0; idx < effective.length; idx += 1) {
+      const matched = inlineFlags.find((flag) => flag.startsWith('-') && effective[idx].lower.startsWith(`${flag}=`));
+      if (matched === undefined) continue;
+      inlineIndex = idx;
+      inlineFlagValue = matched;
+      const eq = effective[idx].raw.indexOf('=');
+      inlineBodyRaw = eq >= 0 ? effective[idx].raw.slice(eq + 1) : '';
+      break;
+    }
+  }
+  if (inlineIndex >= 0 && inlineBodyRaw !== undefined) {
     // 字面量正文本身不是风险：它是**可审的文本**，真正的定级交给正文递归扫描（`index.mjs` 按
     // `meta.inlineBody` 展开；正文扫出任何风险就把这一条抬到 high，正文零风险才维持 low）。
     // 只有「外层引号里真的展开了变量/命令替换」才是静态不可见，保持 `critical`。
-    const inline = inlineCodeBody(body.raw, lang, spec.lang ?? null);
+    const inline = inlineCodeBody(inlineBodyRaw, lang, spec.lang ?? null);
     return [make('interpreter-inline-code', inline.dynamic ? 'critical' : 'low', 'nested-exec',
-      `\`${statement.command} ${effective[inlineIndex].value}\` 以内联代码方式执行（${inline.dynamic ? '内容由变量/拼接而来，静态不可见' : '内容为字面量，已抽出供递归扫描，风险按正文扫描结果定级'}）`,
+      `\`${statement.command} ${inlineFlagValue}\` 以内联代码方式执行（${inline.dynamic ? '内容由变量/拼接而来，静态不可见' : '内容为字面量，已抽出供递归扫描，风险按正文扫描结果定级'}）`,
       '内联代码难以审阅与留痕；把脚本落到工作区文件、读全文后再执行。',
       statement.line, {
         dynamic: inline.dynamic, language: lang, evidence: excerpt(statement.text),
-        meta: { interpreter: statement.command, flag: effective[inlineIndex].value, inlineLang: spec.lang ?? null, inlineBody: inline.dynamic ? null : inline.body },
+        meta: { interpreter: statement.command, flag: inlineFlagValue, inlineLang: spec.lang ?? null, inlineBody: inline.dynamic ? null : inline.body },
       })];
+  }
+
+  // Node 预加载 `=` 形态（`--require=./x.mjs` / `--import=./x.mjs` / `--loader=./x.mjs`）：
+  // 即使主脚本无害或同时带 `--check`，预加载模块仍会被执行，必须送入两步闭包扫描。
+  const out = [];
+  if (isNodeInterpreter(statement.command)) {
+    const eqPreloads = ['--require', '--import', '--loader', '--experimental-loader', '--test-preload'];
+    for (const arg of effective) {
+      if (arg.raw === '--' || arg.value === '--') break;
+      if (!eqPreloads.some((flag) => arg.lower.startsWith(`${flag}=`))) continue;
+      const eq = arg.raw.indexOf('=');
+      const valRaw = eq >= 0 ? arg.raw.slice(eq + 1) : '';
+      const pInfo = targetInfo(valRaw, lang);
+      if (pInfo.path.length === 0) continue;
+      out.push(make('interpreter-script-file', 'low', 'nested-exec',
+        `经 ${statement.command} 预加载模块 ${pInfo.path}${pInfo.dynamic ? '（路径动态/含通配，静态不可定位单个文件）' : '——执行前须重读该文件全文并单独扫描（预加载绕过）'}`,
+        '执行本地脚本或预加载模块前先把文件全文读进扫描器（静态文本，不是执行它）。',
+        statement.line, {
+          targets: pInfo.dynamic ? [] : [pInfo.path], dynamic: pInfo.dynamic, language: lang, evidence: excerpt(statement.text),
+          meta: { interpreter: statement.command, scriptPath: pInfo.dynamic ? null : pInfo.path, rawTarget: pInfo.path, testRunner: false, preload: true, inlineLang: spec.lang ?? null },
+        }));
+    }
   }
 
   // 脚本文件调用：把路径抽出来（`index.mjs` 要据此「执行前现场重读全文」）
   const scriptIndex = (spec.scriptSubcommands ?? []).includes(subcommand) ? subIndex + 1 : subIndex;
   const scriptArg = effective[scriptIndex];
-  if (scriptArg === undefined || scriptArg.isFlag === true) return [];
+  if (scriptArg === undefined || scriptArg.isFlag === true) return out;
   const info = targetInfo(scriptArg.raw, lang);
-  if (info.path === '-' || info.path === '-c' || info.path.length === 0) return [];
+  if (info.path === '-' || info.path === '-c' || info.path.length === 0) return out;
   const testRunner = effective.some((arg) => arg.lower === '--test');
   // 动态/通配路径无法作为「执行前重读全文」的确定目标，降到 low 只留线索（避免误伤 `npm test` 这类常规命令）
-  return [make('interpreter-script-file', info.dynamic ? 'low' : 'low', 'nested-exec',
+  out.push(make('interpreter-script-file', info.dynamic ? 'low' : 'low', 'nested-exec',
     `经 ${statement.command} 执行脚本文件 ${info.path}${info.dynamic ? '（路径动态/含通配，静态不可定位单个文件）' : '——执行前须重读该文件全文并单独扫描（两步文件中介绕过）'}`,
     '执行本地脚本前先把文件全文读进扫描器（静态文本，不是执行它）；脚本内容改动后需重新扫描。',
     statement.line, {
       targets: info.dynamic ? [] : [info.path], dynamic: info.dynamic, language: lang, evidence: excerpt(statement.text),
       meta: { interpreter: statement.command, scriptPath: info.dynamic ? null : info.path, rawTarget: scriptArg.value, testRunner, inlineLang: spec.lang ?? null },
-    })];
+    }));
+  return out;
 }
 
 // ── 主入口 ────────────────────────────────────────────────────────────────

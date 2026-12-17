@@ -22,8 +22,10 @@ import { createVault } from '../vault/index.mjs';
 import { buildImpactCard, formatImpactCardText, humanizeAuditEvent } from '../humanizer/index.mjs';
 import { createConfigStore, GUARDIAN_CONFIG_DEFAULTS } from './config-store.mjs';
 import { registerGuardianFetchRoutes, registerGuardianHttpRoutes } from './http-api.mjs';
-import { installGuardianGuard, sessionCwdOf } from './guard.mjs';
+import { evaluateWithSessionCwd, installGuardianGuard, sessionCwdOf } from './guard.mjs';
+import { createApprovalAdapter } from './approval.mjs';
 import { registerGuardianTools, GUARDIAN_TOOL_NAMES } from './tools.mjs';
+import { createGuardianStatusService, GUARDIAN_STATUS_SERVICE } from './status-service.mjs';
 
 const AUDIT_DIR_NAME = 'guardian-audit';
 const VAULT_DIR_NAME = 'guardian-vault';
@@ -201,6 +203,11 @@ export function createGuardian(config = {}, options = {}) {
   });
 
   const injectedEvaluator = typeof opt.evaluator?.evaluateToolCall === 'function' ? opt.evaluator : null;
+  // 受信任工作区脚本白名单同 sandboxPorts/sandboxProfiles 边界：仅程序化入口 / 插件配置显式传入，
+  // 绝不进 config-store.mjs CONFIG_FIELDS（Web 面板不可写），缺省不传 → evaluator 零豁免。
+  const trustedWorkspaceScripts = Object.hasOwn(opt, 'trustedWorkspaceScripts')
+    ? opt.trustedWorkspaceScripts
+    : (Object.hasOwn(cfg, 'trustedWorkspaceScripts') ? cfg.trustedWorkspaceScripts : undefined);
   const buildEvaluator = (nextMode, nextPolicy) => injectedEvaluator ?? createEvaluator({
     mode: nextMode,
     policy: nextPolicy,
@@ -209,6 +216,7 @@ export function createGuardian(config = {}, options = {}) {
     workspaceRoot: input.cwd,
     fsApi,
     now,
+    ...(trustedWorkspaceScripts !== undefined ? { trustedWorkspaceScripts } : {}),
   });
 
   // 配置存储：**只在显式开启时**创建——默认创建会给既有单测引入落盘副作用。HTTP API 以它为硬前置（normalizeDeps 缺 getConfig/update 会抛）。
@@ -397,7 +405,19 @@ export function applyGuardian(ctx, config = {}, options = {}) {
   const logger = runtime.logger;
   const audit = runtime.audit;
   const onEvent = runtime.onEvent;
+  const approvalEnv = isPlainObject(options.env) ? options.env
+    : (isPlainObject(config.env) ? config.env : (isPlainObject(globalThis.process?.env) ? globalThis.process.env : {}));
 
+  const approvalAdapter = createApprovalAdapter({
+    getInteractiveAsk: () => options.interactiveAsk !== false,
+    // 审批服务可能在运行期挂载/卸载；探测结果不得缓存成永久事实。
+    getService: () => {
+      try { return typeof ctx?.get === 'function' ? ctx.get('approval') : ctx?.approval; }
+      catch { return null; }
+    },
+    revalidate: async (input) => evaluateWithSessionCwd(ctx, input.exec, runtime.getEvaluator(), { mode: runtime.mode }),
+    getContext: (exec, previous) => ({ ...previous, cwd: sessionCwdOf(ctx, exec) ?? exec?.cwd, mode: runtime.mode, env: { ...approvalEnv }, policy: runtime.policy, rootScript: exec?.arguments?.file_path ?? exec?.arguments?.script ?? exec?.cwd ?? runtime.cwd, normalizedParams: exec?.arguments ?? exec?.args ?? {} }),
+  });
   const guard = installGuardianGuard(ctx, {
     mode: runtime.mode,
     evaluator: runtime.evaluator,
@@ -408,7 +428,9 @@ export function applyGuardian(ctx, config = {}, options = {}) {
     humanizeAsk: (verdict) => formatImpactCardText(buildImpactCard(verdict)),
     onEvent,
     logger,
-    interactiveAsk: options.interactiveAsk === true,
+    interactiveAsk: options.interactiveAsk !== false,
+    approvalAdapter,
+    approvalContextOf: (exec) => ({ cwd: sessionCwdOf(ctx, exec) ?? exec?.cwd, env: { ...approvalEnv }, policy: runtime.policy, rootScript: exec?.arguments?.file_path ?? exec?.arguments?.script ?? exec?.cwd ?? runtime.cwd, normalizedParams: exec?.arguments ?? exec?.args ?? {} }),
   });
 
   let tools = null;
@@ -516,6 +538,59 @@ export function applyGuardian(ctx, config = {}, options = {}) {
     if (typeof disposeHttp === 'function') disposers.push(disposeHttp);
   }
 
+  // 只读 guardianStatus 服务（Mirai Free 同装联动）：零强依赖。
+  //   - 只探测 ctx.provide 是否存在且为函数；宿主没提供就静默跳过，不创建服务、不改变任何保护能力。
+  //   - **绝不新增 inject**：本服务走 provide 单向输出，不读取任何未声明的宿主服务属性
+  //     （Cordis Proxy 下取未声明属性会当场抛 cannot get property；这里连碰都不碰）。
+  //   - 注册失败（重复提供 / 宿主实现异常）只 warn，不影响守卫 / 工具 / HTTP 的装配与裁决。
+  //   - dispose 时优先调用 ctx.provide 返回的 disposer 清理服务绑定（逆序释放链的最前段）。
+  let disposeStatus = null;
+  let statusError = null;
+  if (typeof ctx?.provide === 'function') {
+    try {
+      let statusService = null;
+      const statusFsApi = isPlainObject(options.fsApi) ? options.fsApi : undefined;
+      const statusNow = typeof options.now === 'function' ? options.now : undefined;
+      const statusOf = () => {
+        if (statusService === null) {
+          statusService = createGuardianStatusService({
+            getMode: runtime.getMode,
+            isProtected: () => guard.protected === true,
+            getVault: runtime.getVault,
+            auditDir: runtime.auditDir,
+            ...(statusFsApi !== undefined ? { fsApi: statusFsApi } : {}),
+            ...(statusNow !== undefined ? { now: statusNow } : {}),
+            interactiveAsk: options.interactiveAsk !== false,
+          });
+        }
+        return statusService;
+      };
+      // 暴露一个稳定的只读门面：消费方按 ctx.guardianStatus.snapshot() 取全新冻结快照，
+      // 也可直接读 mode/protected/todayCounts/vaultCount/recentHumanEvents/approvalPolicy 六个字段。
+      const facade = Object.freeze({
+        schemaVersion: statusOf().schemaVersion,
+        snapshot: () => statusOf().snapshot(),
+        get mode() { return statusOf().mode; },
+        get protected() { return statusOf().protected; },
+        get todayCounts() { return statusOf().todayCounts; },
+        get vaultCount() { return statusOf().vaultCount; },
+        get recentHumanEvents() { return statusOf().recentHumanEvents; },
+        get approvalPolicy() { return statusOf().approvalPolicy; },
+      });
+      const maybeDispose = ctx.provide(GUARDIAN_STATUS_SERVICE, facade);
+      const unbind = typeof maybeDispose === 'function' ? maybeDispose : null;
+      // 即使宿主 provide 不返回 disposer，也在本侧把服务标记 disposed（快照 disposed:true），
+      // 让消费方能判「插件已卸载」；宿主侧绑定清理则尽力而为。
+      disposeStatus = () => {
+        try { statusOf().dispose(); } catch { /* 静默 */ }
+        if (typeof unbind === 'function') unbind();
+      };
+    } catch (error) {
+      statusError = error;
+      try { logger?.warn?.('[dsh-guardian] guardianStatus 服务装配失败（不影响保护能力）：', error); } catch { /* 静默 */ }
+    }
+  }
+
   // 激活回执：**必须是正向的、可被 grep 的**。
   //
   // 为什么非有不可（真宿主装配实测）：本插件第一次装进真实 rc5 宿主时整条没激活，
@@ -557,6 +632,7 @@ export function applyGuardian(ctx, config = {}, options = {}) {
     configStore: runtime.configStore,
     httpRoutes,
     ...(httpError ? { httpError } : {}),
+    ...(statusError ? { statusError } : {}),
     /**
      * 逆序卸载。**幂等且返回值稳定**：重复调用返回第一次的结果，绝不返回 `undefined`。
      * 理由：`src/index.mjs` 的 `apply()` 把本方法挂到返回的 effect 函数上，调用方（含宿主与
@@ -567,6 +643,10 @@ export function applyGuardian(ctx, config = {}, options = {}) {
       if (disposed) return disposeResult ?? [];
       disposed = true;
       const errors = [];
+      // guardianStatus 的 provide disposer 先清理（服务绑定是最后挂、最先摘）。
+      if (typeof disposeStatus === 'function') {
+        try { disposeStatus(); } catch (error) { errors.push(error); }
+      }
       for (const disposeOne of disposers.slice().reverse()) {
         try { disposeOne(); } catch (error) { errors.push(error); }
       }

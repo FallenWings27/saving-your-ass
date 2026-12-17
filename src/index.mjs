@@ -1,4 +1,4 @@
-// src/index.mjs — dsh-guardian 包主入口（Phase 1 MVP 可运行入口）。
+// src/index.mjs — Saving Your Ass（`saving-your-ass`）包主入口（Phase 1 MVP 可运行入口）。
 //
 // 稳定导出（PLUGIN_NAME / GUARDIAN_MODES / normalizeGuardianMode / name）保持不变；
 // Phase 1 在此装配单调守卫与三保险箱工具，并把 core / vault 子域暴露给外部复用。

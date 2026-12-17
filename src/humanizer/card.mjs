@@ -73,6 +73,7 @@ const REASON_LABELS = Object.freeze({
   'scan-over-budget': ['待检查的内容超出静态检查预算，未做完整分析', 'the content to inspect exceeds the static scan budget, so the analysis is incomplete'],
   'script-unreadable': ['要执行的脚本读不到，无法确认它做什么', 'the script to run cannot be read, so what it does cannot be confirmed'],
   'script-budget-exceeded': ['脚本闭包超出检查预算，未做完整分析', 'the script closure exceeds the scan budget, so the analysis is incomplete'],
+  'script-static-budget-exceeded': ['要加载的本地模块太多，超出检查上限，需要你确认', 'too many local modules are imported to inspect them all, so your confirmation is needed'],
   'git-destructive': ['这一步会改写版本历史或工作区', 'this step would rewrite version history or the working tree'],
   'git-confirm': ['这一步涉及版本控制操作，需要确认', 'this step involves version control and needs your confirmation'],
   'protected-process': ['涉及受保护的系统进程', 'a protected system process is involved'],

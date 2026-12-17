@@ -10,15 +10,15 @@
 //
 // 裁决发生在命令**执行之前**，脚本文件此刻还不存在，脚本闭包按 `ENOENT` 判「读不到、不可核实」
 // 于是 fail-closed 拦截一条完全良性的命令。本模块把同一条命令里写入的正文抽出来，按**写入路径**
-// 建索引；`evaluate.mjs` 的闭包在 `script-missing` 时回落查这张索引，命中就把写入正文当作该
-// 脚本内容送 `scanText`——正文里有风险照拦，找不到对应写入才维持原来的 `script-missing`。
+// 建执行序号时间线；调用方按执行点查询覆盖/追加结果，只有 `kind:'none'` 才能证明该上下文没有先前写入。
+// 未知正文、目标、顺序或其它上下文的同路径写入均回 `complete:false`，不保留良性前缀。
 //
 // ═══ 边界（刻意不做的事，未知即不算数）═══
-//   · 不放宽任何预算：回落的正文同样受 `maxScriptBytes` 约束，文件数/深度预算一字不动；
-//   · 不猜内容：只认能静态确定的写法（见 `SOURCE_KINDS`），其余维持 `script-missing`；
+//   · 不放宽任何预算：返回正文仍受调用方 `maxScriptBytes` 约束；
+//   · 不猜内容：正文或写入顺序不可完整还原时明确返回不完整；
 //   · 不重实现词法：语句切分、heredoc 提取、分词全部复用 `scan/index.mjs`（`splitStatements` /
-//     `extractHeredocs` / `shellWordsOf`），本模块只补「这条语句把正文写到哪个路径」这一层判据；
-//   · 不判定裁决：本模块只产出事实（路径 + 正文 + 行号），拦不拦由 `evaluate.mjs` 决定。
+//     `extractHeredocs` / `shellWordsOf`），本模块只补目标归属与已知/未知写入事实；
+//   · 不判定裁决、不读取磁盘：已有文件追加由调用方注入 `readBase`；是否拒绝由闭包/裁决层决定。
 
 import { extractHeredocs, shellWordsOf, splitStatements } from './scan/index.mjs';
 
@@ -135,7 +135,10 @@ function literalArgs(words) {
  * @returns {{text: string, via: string} | null}
  */
 function writeContentOf(command, words, heredoc) {
-  if (heredoc !== null) return { text: heredocText(heredoc), via: INLINE_WRITE_KINDS.HEREDOC };
+  if (heredoc !== null) {
+    if (command !== 'cat' && command !== TEE_COMMAND) return null;
+    return { text: heredocText(heredoc), via: INLINE_WRITE_KINDS.HEREDOC };
+  }
   if (command !== ECHO_COMMAND) return null;
   const args = literalArgs(words);
   if (args.length === 0) return null;
@@ -158,56 +161,108 @@ function writeContentOf(command, words, heredoc) {
  * @returns {{path: string, content: string, bytes: number, append: boolean, via: string,
  *   line: number, cwd: string|null}[]}
  */
-export function inlineScriptWritesOf(text, options = {}) {
+function collectInlineScriptWrites(text, options = {}) {
   const source = asString(text);
-  if (source.trim().length === 0) return [];
+  if (source.trim().length === 0) return { writes: [], unknownWrites: [] };
   const lang = options.lang ?? 'posix';
   let statements;
   let heredocs;
+  const scanApi = options.scanApi ?? {};
   try {
-    statements = splitStatements(source, lang);
-    heredocs = extractHeredocs(source, lang);
+    statements = (scanApi.splitStatements ?? splitStatements)(source, lang);
+    heredocs = (scanApi.extractHeredocs ?? extractHeredocs)(source, lang);
   } catch {
-    return []; // 切分失败：当作没认出任何写入，闭包照旧 fail-closed
+    return { writes: [], unknownWrites: [{ path: null, line: 1, sequence: 0, cwd: null, reason: 'statement-split-failed' }] };
   }
-  if (!Array.isArray(statements) || statements.length === 0) return [];
+  if (!Array.isArray(statements) || statements.length === 0) return { writes: [], unknownWrites: [] };
   // heredoc 的 `startLine` 是正文首行 ⇒ 开启符所在行是它的前一行
   const heredocByLine = new Map();
+  const ambiguousHeredocLines = new Set();
   for (const heredoc of Array.isArray(heredocs) ? heredocs : []) {
     const line = Number.isFinite(heredoc?.startLine) ? heredoc.startLine - 1 : null;
-    if (line !== null && line > 0) heredocByLine.set(line, heredoc);
+    if (line === null || line <= 0) continue;
+    if (heredocByLine.has(line)) {
+      heredocByLine.delete(line);
+      ambiguousHeredocLines.add(line);
+    } else if (!ambiguousHeredocLines.has(line)) heredocByLine.set(line, heredoc);
   }
 
   const writes = [];
-  for (const statement of statements) {
+  const unknownWrites = [];
+  for (const [sequence, statement] of statements.entries()) {
+    if (statement?.operator === '&' && sequence > 0) {
+      unknownWrites.push({ path: null, line: statement?.line ?? 1, sequence: sequence - 1, cwd: null, reason: 'background-write-order-unknown' });
+    }
+    if (statement?.operator === '(') {
+      unknownWrites.push({ path: null, line: statement?.line ?? 1, sequence, cwd: statement?.cwd ?? null, reason: 'subshell-write-order-unknown' });
+    }
+  }
+  for (const [sequence, statement] of statements.entries()) {
     const line = Number.isFinite(statement?.line) ? statement.line : 1;
     let words;
     try {
       words = shellWordsOf(asString(statement?.commandText), lang);
     } catch {
+      unknownWrites.push({ path: null, line, sequence, cwd: null, reason: 'statement-parse-failed' });
       continue;
     }
     if (!Array.isArray(words) || words.length === 0) continue;
+    if (statement?.piped === true) {
+      unknownWrites.push({ path: null, line, sequence, cwd: statement?.cwd ?? null, reason: 'pipeline-write-order-unknown' });
+      continue;
+    }
     const command = asString(words[0]?.value).toLowerCase();
     if (command.length === 0) continue;
     const targets = command === TEE_COMMAND ? teeTargets(words) : stdoutTargets(words);
-    if (targets.length === 0) continue;
     const content = writeContentOf(command, words, heredocByLine.get(line) ?? null);
-    if (content === null) continue;
     const cwd = typeof statement?.cwd === 'string' && statement.cwd.length > 0 ? statement.cwd : null;
-    for (const target of targets) {
-      writes.push({
-        path: target.path,
-        content: content.text,
-        bytes: Buffer.byteLength(content.text, 'utf8'),
-        append: target.append,
-        via: content.via,
-        line,
-        cwd,
+    if (targets.length > 0) {
+      for (const target of targets) {
+        if (content === null) {
+          unknownWrites.push({ path: target.path, append: target.append, line, sequence, cwd, reason: 'dynamic-or-unsupported-content' });
+          continue;
+        }
+        writes.push({
+          path: target.path,
+          content: content.text,
+          bytes: Buffer.byteLength(content.text, 'utf8'),
+          append: target.append,
+          via: content.via,
+          line,
+          sequence,
+          cwd,
+        });
+      }
+    }
+    // A static redirection with an unresolved target is still an unknown write.
+    if (stdoutRedirectPresent(words) && stdoutTargets(words).length === 0) {
+      unknownWrites.push({ path: null, line, sequence, cwd, reason: 'dynamic-write-target' });
+    }
+    if (['cp', 'mv', 'ln', 'install'].includes(command)) {
+      const destination = asString(words.at(-1)?.value);
+      unknownWrites.push({
+        path: isStaticTarget(destination) ? destination : null,
+        line, sequence, cwd, reason: `${command}-write`,
       });
     }
+    if (command === 'dd') {
+      const output = words.map((word) => asString(word?.value)).find((value) => value.startsWith('of='));
+      if (output !== undefined) {
+        const destination = output.slice(3);
+        unknownWrites.push({ path: isStaticTarget(destination) ? destination : null, line, sequence, cwd, reason: 'dd-write' });
+      }
+    }
   }
-  return writes;
+  return { writes, unknownWrites };
+}
+
+function stdoutRedirectPresent(words) {
+  return words.some((word) => STDOUT_REDIRECT.test(asString(word?.text)));
+}
+
+/** 旧 API 仍只返回可还原的写入事实。 */
+export function inlineScriptWritesOf(text, options = {}) {
+  return collectInlineScriptWrites(text, options).writes;
 }
 
 /** 路径索引键：Windows 下大小写不敏感（其余平台按原样比较）。 */
@@ -221,41 +276,117 @@ function keyOf(resolvedPath, platform) {
  *
  * @param {string} text 完整命令原文
  * @param {{lang?: string, cwd?: string|null, platform?: string,
- *   resolve?: (path: string, cwd: string|null) => string}} [options]
+ *   resolve?: (path: string, cwd: string|null) => string, scanApi?: object,
+ *   otherContextWrites?: {path?: string, resolvedPath?: string, cwd?: string|null, context?: string}[]}} [options]
  *   `resolve` 由 `evaluate.mjs` 注入（复用 `fs-guard` 的 `resolveToolTarget`），
  *   本模块不复制路径解析口径。
- * @returns {{writes: object[], lookup: (resolvedPath: string, line?: number, maxBytes?: number) =>
- *   {text: string, bytes: number, via: string, tooLarge: boolean} | null}}
+ * @returns {{writes: object[], unknownWrites: object[], at: (resolvedPath: string, executionPoint: number,
+ *   options?: {readBase?: (path: string) => string|{exists: boolean, text?: string}, maxBytes?: number}) =>
+ *   ({kind: 'none', complete: true}|{kind: 'content', complete: true, text: string, bytes: number, via: string}|
+ *   {kind: 'incomplete', complete: false, reason: string}), lookup: Function}}
  */
 export function createInlineScriptWrites(text, options = {}) {
   const resolve = typeof options.resolve === 'function' ? options.resolve : null;
   const platform = asString(options.platform);
   const defaultCwd = typeof options.cwd === 'string' && options.cwd.length > 0 ? options.cwd : null;
-  const writes = inlineScriptWritesOf(text, { lang: options.lang });
+  const { writes, unknownWrites } = collectInlineScriptWrites(text, { lang: options.lang, scanApi: options.scanApi });
+  for (const foreign of Array.isArray(options.otherContextWrites) ? options.otherContextWrites : []) {
+    const resolvedPath = typeof foreign?.resolvedPath === 'string' ? foreign.resolvedPath : null;
+    unknownWrites.push({
+      path: resolvedPath ?? (typeof foreign?.path === 'string' ? foreign.path : null),
+      preResolved: resolvedPath !== null,
+      sequence: Number.NEGATIVE_INFINITY,
+      line: 1,
+      cwd: typeof foreign?.cwd === 'string' ? foreign.cwd : null,
+      reason: 'cross-context-write',
+      context: typeof foreign?.context === 'string' ? foreign.context : null,
+    });
+  }
   const index = new Map();
+  const unknownIndex = new Map();
+  const resolveRecord = (record) => {
+    if (record.path === null) return null;
+    if (record.preResolved === true) return record.path;
+    try {
+      const resolved = resolve === null ? record.path : asString(resolve(record.path, record.cwd ?? defaultCwd));
+      return resolved.trim().length === 0 ? null : resolved;
+    } catch {
+      return null;
+    }
+  };
   for (const write of writes) {
-    const resolved = resolve === null ? write.path : asString(resolve(write.path, write.cwd ?? defaultCwd));
-    if (resolved.trim().length === 0) continue;
+    const resolved = resolveRecord(write);
+    if (resolved === null) {
+      unknownWrites.push({ ...write, path: null, reason: 'path-resolution-failed' });
+      continue;
+    }
     const key = keyOf(resolved, platform);
     if (!index.has(key)) index.set(key, []);
     index.get(key).push({ ...write, resolved });
   }
-  for (const chain of index.values()) chain.sort((left, right) => left.line - right.line);
+  for (const write of unknownWrites) {
+    const resolved = resolveRecord(write);
+    const key = resolved === null ? '*' : keyOf(resolved, platform);
+    if (!unknownIndex.has(key)) unknownIndex.set(key, []);
+    unknownIndex.get(key).push({ ...write, resolved });
+  }
+  for (const chain of index.values()) chain.sort((left, right) => left.sequence - right.sequence);
+  for (const chain of unknownIndex.values()) chain.sort((left, right) => left.sequence - right.sequence);
+
+  const at = (resolvedPath, executionPoint, { readBase, maxBytes } = {}) => {
+    const key = keyOf(resolvedPath, platform);
+    const limit = Number.isFinite(executionPoint) ? executionPoint : Number.POSITIVE_INFINITY;
+    const possibleUnknown = [...(unknownIndex.get(key) ?? []), ...(unknownIndex.get('*') ?? [])]
+      .filter((write) => write.sequence < limit);
+    if (possibleUnknown.length > 0) {
+      return { kind: 'incomplete', complete: false, reason: possibleUnknown[0].reason, writes: possibleUnknown };
+    }
+    const chain = (index.get(key) ?? []).filter((write) => write.sequence < limit);
+    if (chain.length === 0) return { kind: 'none', complete: true };
+    let content = null;
+    let last = null;
+    for (const write of chain) {
+      if (!write.append) content = write.content;
+      else if (content !== null) content += write.content;
+      else {
+        if (typeof readBase !== 'function') {
+          return { kind: 'incomplete', complete: false, reason: 'append-base-reader-required', write };
+        }
+        try {
+          const base = readBase(resolvedPath);
+          if (base && typeof base === 'object' && base.exists === false) content = '';
+          else if (base && typeof base === 'object' && base.exists === true && typeof base.text === 'string') content = base.text;
+          else if (typeof base === 'string') content = base;
+          else return { kind: 'incomplete', complete: false, reason: 'append-base-unavailable', write };
+          content += write.content;
+        } catch (error) {
+          if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') content = write.content;
+          else return { kind: 'incomplete', complete: false, reason: 'append-base-unreadable', errorCode: asString(error?.code), write };
+        }
+      }
+      last = write;
+    }
+    const bytes = Buffer.byteLength(content, 'utf8');
+    if (Number.isFinite(maxBytes) && bytes > maxBytes) {
+      return { kind: 'incomplete', complete: false, reason: 'script-too-large', bytes };
+    }
+    return { kind: 'content', complete: true, text: content, bytes, via: last.via, writes: chain };
+  };
 
   return {
     writes,
-    /**
-     * 查「这条路径在该行之前被写成了什么」。
-     *
-     * 行序只对**第一层**种子有意义：`python x.py` 与写它的那行都是同一条命令里的语句，行号可比；
-     * 闭包内层种子的行号来自**另一份脚本**，与命令行号不同源，`line` 传 `undefined` 表示不设行序
-     * （同一条命令里的写入都发生在执行该命令之前，内层脚本运行时写入早已落地）。
-     * 多条写入按行序叠（`>>` 追加、`>` 覆盖），取最后一次写入之后的累积正文。
-     */
+    unknownWrites,
+    /** Execution point is the zero-based splitStatements index; writes at that index occur after execution begins. */
+    at,
+    /** Compatibility lookup: line-based and only valid for statically known contents. */
     lookup(resolvedPath, line, maxBytes) {
-      const chain = index.get(keyOf(resolvedPath, platform));
+      const key = keyOf(resolvedPath, platform);
+      const lineLimit = Number.isFinite(line) ? line : Number.POSITIVE_INFINITY;
+      const unknown = [...(unknownIndex.get(key) ?? []), ...(unknownIndex.get('*') ?? [])];
+      if (unknown.some((write) => write.line <= lineLimit)) return null;
+      const chain = index.get(key);
       if (chain === undefined || chain.length === 0) return null;
-      const limit = Number.isFinite(line) ? line : Number.POSITIVE_INFINITY;
+      const limit = lineLimit;
       let content = null;
       let last = null;
       for (const write of chain) {
@@ -265,12 +396,7 @@ export function createInlineScriptWrites(text, options = {}) {
       }
       if (content === null || last === null) return null;
       const bytes = Buffer.byteLength(content, 'utf8');
-      return {
-        text: content,
-        bytes,
-        via: last.via,
-        tooLarge: Number.isFinite(maxBytes) ? bytes > maxBytes : false,
-      };
+      return { text: content, bytes, via: last.via, tooLarge: Number.isFinite(maxBytes) ? bytes > maxBytes : false };
     },
   };
 }

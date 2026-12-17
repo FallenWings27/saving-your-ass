@@ -1,6 +1,6 @@
 // src/core/policy.mjs — 跨平台路径策略与链接逃逸检测（零第三方运行依赖）。
 //
-// 本文件是 dsh-guardian 的**路径分类单一事实源**：fs-guard / vault（含 safe_delete 与
+// 本文件是 Saving Your Ass 的**路径分类单一事实源**：fs-guard / vault（含 safe_delete 与
 // restore(target_path?) 的反向写禁区校验）/ evaluate 只消费这里的纯函数与分类结果。
 //
 // 设计边界：
@@ -11,6 +11,7 @@
 import { homedir, tmpdir } from 'node:os';
 import { win32, posix } from 'node:path';
 import { lstatSync, readlinkSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { findSameRepoWorktreeRoot } from './worktree-root.mjs';
 
 /** 分类档位（与下游消费端约定）。 */
 export const ZONES = Object.freeze({
@@ -44,6 +45,8 @@ export const REASONS = Object.freeze({
   DEVICE_NAMESPACE: 'device-namespace',
   NTFS_ADS: 'ntfs-ads',
   UNCERTAIN_SHORT_NAME: 'uncertain-short-name',
+  UNMAPPED_MSYS_PATH: 'unmapped-msys-path',
+  SAME_REPO_WORKTREE: 'same-repo-worktree',
 });
 
 const WINDOWS_SYSTEM_NAMES = Object.freeze([
@@ -199,14 +202,47 @@ export function hasNtfsAlternateDataStream(value, platform = process.platform) {
 }
 
 /**
- * 自包含的 MSYS 盘根路径翻译：`/c/...` → `C:\...`，`/c` → `C:\`。
+ * MSYS 盘根另两种方言的前缀折叠：`/cygdrive/c/...` 与 `//c/...` → `/c/...` 同形。
+ * 只折前缀，盘符翻译仍唯一发生在 `translateMsysPath` 内（单一事实源）。
+ * 不猜边界：`/cygdrive`（不带盘符，可能是 cygwin 安装根）、`//server/share`（UNC 主机名多字符）、
+ * `//?/`、`//./`（设备路径）一律原样返回。非 win32 平台不调用本函数。
+ */
+function foldMsysDriveAlias(text) {
+  const cygdrive = /^\/cygdrive\/([A-Za-z])(?=[\\/]|$)([\s\S]*)$/i.exec(text);
+  if (cygdrive !== null) return `/${cygdrive[1]}${cygdrive[2]}`;
+  const doubleSlash = /^\/\/([A-Za-z])(?=[\\/]|$)([\s\S]*)$/.exec(text);
+  if (doubleSlash !== null) return `/${doubleSlash[1]}${doubleSlash[2]}`;
+  return text;
+}
+
+/**
+ * 不可映射的 MSYS/POSIX 绝对路径（仅 win32）：经 translateMsysPath 后仍归属不到盘符或 UNC 的
+ * `/…` 形态（`/mnt/…`、`/proc/…`、`/tmp/…`、自定义挂载点、裸 `/cygdrive` 等），以及调用方已把
+ * `/…` 归一成单个 `\` 开头的根相对残形（`\mnt\x`）。不猜挂载点、不用当前盘符硬拼，一律 fail-closed。
+ * 普通 Windows 盘符/UNC/相对路径与 POSIX 平台不受影响。
+ */
+function isUnmappedMsysAbsolutePath(value, platform) {
+  if (platform !== 'win32') return false;
+  const text = asString(value).trim();
+  if (text.length === 0 || text === '/') return false;
+  const mapped = translateMsysPath(text, platform);
+  if (/^[A-Za-z]:[\\/]/.test(mapped)) return false; // 盘符绝对路径
+  if (/^\\\\[^\\/]/.test(mapped)) return false; // 原生反斜杠 UNC
+  if (/^\/\/[^\\/]/.test(mapped)) return false; // 正斜杠 UNC（//server/share）
+  if (text.startsWith('/')) return true; // 未归到盘符/UNC 的 POSIX 根形态
+  return /^\\[^\\]/.test(mapped); // 单前导反斜杠根相对残形（无盘符归属）
+}
+
+/**
+ * 自包含的 MSYS 盘根路径翻译：`/c/...` → `C:\...`，`/c` → `C:\`；
+ * `/cygdrive/c/...` 与 `//c/...` 两种方言先经 foldMsysDriveAlias 折成 `/c/...` 同形再走同一翻译。
  * 同时处理 Windows 长路径/设备/本机行政共享 UNC 变体。其余形态原样返回。
  */
 export function translateMsysPath(value, platform = process.platform) {
   const text = asString(value).trim();
   if (platform !== 'win32') return text;
-  const normalized = normalizeWindowsVariants(text);
-  const match = normalized.match(/^\/([A-Za-z])(?:\/|$)(.*)$/);
+  const normalized = foldMsysDriveAlias(normalizeWindowsVariants(text));
+  const match = normalized.match(/^\/([A-Za-z])(?:[\\/]|$)(.*)$/);
   if (!match) return normalized;
   const drive = `${match[1].toUpperCase()}:`;
   const rest = match[2].replace(/\//g, '\\');
@@ -750,6 +786,13 @@ export function classifyPath(target, policy, opts = {}) {
       '目标含 NTFS 备用数据流（盘符之外的冒号），可在同一文件内隐藏载荷并绕过扩展名检查',
       { normalizedPath: asString(target), inWorkspace: false });
   }
+  // 不可映射的 MSYS/POSIX 绝对路径必须在 resolve 之前判：一旦交给 win32.resolve，`/mnt/x` 会被
+  // 改写成当前盘下的 `\mnt\x` / `H:\mnt\x`，从"看不懂的路径"变成"看起来普通的外部路径"而放行。
+  if (isUnmappedMsysAbsolutePath(target, platform)) {
+    return denyResult(activePolicy, asString(target), REASONS.UNMAPPED_MSYS_PATH,
+      '目标是无法映射到 Windows 盘符的 MSYS/POSIX 绝对路径（如 /mnt、/proc、/tmp 或自定义挂载点），不猜落点，按最坏情况拒绝',
+      { normalizedPath: asString(target), inWorkspace: false });
+  }
 
   const fsApi = { ...activePolicy.fsApi, ...opts.fsApi };
   const expanded = tryExpandShortName(target, platform, fsApi);
@@ -822,6 +865,19 @@ export function classifyPath(target, policy, opts = {}) {
     if (isStrictlyInside(normalizedPath, root, { platform })) {
       return Object.freeze({ ...base, zone: ZONES.WORKSPACE, protected: false, reason: REASONS.ALLOW_ROOT, detail: `位于显式允许根 ${root} 之内`, isCache: false, linkInfo: null });
     }
+  }
+  // 同仓合法登记 worktree：只在全部硬拒/链接/入站红线之后、外部结论之前消费（红线始终优先）。
+  const worktreeRoot = findSameRepoWorktreeRoot(native, activePolicy, { platform });
+  if (worktreeRoot !== null) {
+    return Object.freeze({
+      ...base,
+      zone: ZONES.WORKSPACE,
+      protected: false,
+      reason: REASONS.SAME_REPO_WORKTREE,
+      detail: `位于同一 Git 仓库的合法登记 worktree ${worktreeRoot} 之内`,
+      isCache: false,
+      linkInfo: null,
+    });
   }
   return Object.freeze({ ...base, zone: ZONES.EXTERNAL, protected: false, reason: REASONS.OUTSIDE_WORKSPACE, detail: '不在工作区、允许根或已知缓存区内', isCache: false, linkInfo: null });
 }

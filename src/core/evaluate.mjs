@@ -1,6 +1,6 @@
 // src/core/evaluate.mjs — 四态统一裁决引擎（零第三方运行依赖）。
 //
-// 本文件是 dsh-guardian 的**唯一裁决面**：把已经落地的 5 个判定原语装成一条确定性流水线，
+// 本文件是 Saving Your Ass 的**唯一裁决面**：把已经落地的 5 个判定原语装成一条确定性流水线，
 // 对一次「工具调用」产出面向 AI 的四态结论，并附带白话改道提示。
 //
 // ═══ 输入从哪来（本文件不重新发明任何一条风险规则）═══
@@ -43,33 +43,37 @@ import { createProcessGuard } from './process-guard.mjs';
 import { createGitGuard } from './git-guard.mjs';
 import { canonicalFileTool, createFsGuard, pathArgumentOf, resolveToolTarget } from './fs-guard.mjs';
 import { redactObject } from './redact.mjs';
-import { createInlineScriptWrites } from './inline-script-writes.mjs';
+// 原生一次性确认资格（confirmable / blockers）的唯一事实源：判定表住在 confirmable.mjs，
+// 本文件只在**候选产生处**（raise）查表并落进 verdict，绝不在这里另写一份 reason 白名单。
+import { ASK_BLOCKERS, confirmabilityOf } from './confirmable.mjs';
 
-// 两步文件中介与脚本闭包读取：从本文件拆出，原样重导出保证100%向后兼容。
+// evaluate 侧脚本闭包适配与失败翻译拆到独立模块；闭包扫描仍唯一来自 script-closure.mjs。
+import { evaluateScripts } from './evaluate-scripts.mjs';
 import {
-  collectScriptClosure,
   DEFAULT_SCRIPT_MAX_BYTES,
   DEFAULT_SCRIPT_MAX_DEPTH,
   DEFAULT_SCRIPT_MAX_FILES,
-  directScriptPathsOf,
-  SCRIPT_FAILURE_CODES,
+  MAX_STATIC_CLOSURE_FILES,
+  normalizeTrustedWorkspaceScripts,
   resolveCommandTarget,
-  scriptSeedsOf,
   shellLangOf,
-  statementCwdByLine,
-} from "./script-closure.mjs";
+} from './script-closure.mjs';
 export {
   collectScriptClosure,
   DEFAULT_SCRIPT_MAX_BYTES,
   DEFAULT_SCRIPT_MAX_DEPTH,
   DEFAULT_SCRIPT_MAX_FILES,
   directScriptPathsOf,
+  isTrustedWorkspaceScriptPath,
+  MAX_STATIC_CLOSURE_FILES,
+  MAX_TRUSTED_WORKSPACE_SCRIPTS,
+  normalizeTrustedWorkspaceScripts,
   SCRIPT_FAILURE_CODES,
   resolveCommandTarget,
   scriptSeedsOf,
   shellLangOf,
   statementCwdByLine,
-};
+} from './script-closure.mjs';
 
 // ── 0. 常量与档位 ────────────────────────────────────────
 
@@ -102,6 +106,7 @@ export const EVALUATE_REASONS = Object.freeze({
   LINK_ESCAPE: 'link-escape',
   SCRIPT_UNREADABLE: 'script-unreadable',
   SCRIPT_BUDGET: 'script-budget-exceeded',
+  SCRIPT_STATIC_BUDGET: 'script-static-budget-exceeded',
   WORKSPACE_DELETE: 'workspace-physical-delete',
   REGENERABLE_CACHE: 'regenerable-cache',
   OUTSIDE_WORKSPACE: 'outside-workspace',
@@ -218,18 +223,25 @@ function createAccumulator() {
     targets: [],
     reasons: [],
     overBudget: false,
-    scriptStats: { files: 0, bytes: 0, depth: 0 },
+    scriptStats: { files: 0, staticFiles: 0, bytes: 0, depth: 0 },
+    scriptClosure: null,
   };
 }
 
 function raise(acc, action, reason, extra = {}) {
   acc.reasons.push(reason);
+  // §3.6：`confirmable` / `blockers` 的单一事实源**就在这里**（候选产生处），判定表在
+  // `confirmable.mjs`（显式枚举 + 逐条理由）。`raise()` 是全部 ask 候选的唯一出口，
+  // 因此不存在「某个闸忘了标 confirmable」的漏标面；表里没有的 reason 一律 fail-closed。
+  const confirmability = confirmabilityOf({ action, reason, blockers: extra.blockers });
   acc.candidates.push({
     action,
     reason,
     message: asString(extra.message),
     detail: asString(extra.detail),
     hints: Array.isArray(extra.hints) ? extra.hints.filter((hint) => asString(hint).length > 0) : [],
+    confirmable: confirmability.confirmable,
+    blockers: confirmability.blockers,
   });
   return acc;
 }
@@ -387,6 +399,25 @@ function raiseRedirects(acc, findings, options) {
       });
     }
   }
+}
+
+/** 受信任工作区脚本内部仅允许降级这三类**动态** Node 原语（绝不豁免凭据/eval/shell:true/静态受保护路径）。 */
+const TRUSTED_SCRIPT_RELAXABLE_RULES = Object.freeze(new Set([
+  'node-fs-delete',
+  'node-fs-write',
+  'node-child-process',
+]));
+
+/**
+ * 判据：一条来自受信任工作区脚本（已由 `collectScriptClosure` 验明命中白名单且非链接、位于工作区内）的
+ * finding 是否落入允许降级的窄闭集。静态受保护路径、`shell: true`、凭据外发、`eval`/`Function` 一律返回 false。
+ */
+export function isTrustedWorkspaceScriptFinding(finding, trustedFindings) {
+  if (!(trustedFindings instanceof WeakSet) || !trustedFindings.has(finding)) return false;
+  if (!TRUSTED_SCRIPT_RELAXABLE_RULES.has(finding?.ruleId)) return false;
+  if (finding.dynamic !== true) return false;
+  if (finding.ruleId === 'node-child-process' && finding.meta?.shell === true) return false;
+  return true;
 }
 
 /** 命中级硬红线（high / critical Finding）即 deny，并把改道提示带上。 */
@@ -570,7 +601,7 @@ function raiseDeletes(acc, findings, options) {
 /** 原生文件工具闸：`fs-guard` 结论 → 四态；越出工作区的**普通读取**放行并留痕（子会话没有交互通道，`ask` 等于拒），越区写入/编辑仍要确认。 */
 function raiseFileResult(acc, result) {
   const findings = Array.isArray(result.findings) ? result.findings : [];
-  const verb = result.kind === 'read' ? '读取' : '写入';
+  const verb = result.kind === 'read' ? '读取' : result.kind === 'patch' ? '补丁写入' : '写入';
   if (result.verdict === 'deny') {
     const worst = findings.slice().sort((a, b) => severityRank(b.severity) - severityRank(a.severity))[0] ?? null;
     raise(acc, 'deny', EVALUATE_REASONS.FS_DENY, {
@@ -698,6 +729,8 @@ function summaryOf(action, winner, acc, mode) {
       return `已拒绝：命令要执行的本地脚本读不到（${winner.detail}），无法确认它做什么，按不可核实处理。`;
     case EVALUATE_REASONS.SCRIPT_BUDGET:
       return `已拒绝：本地脚本闭包超出审查预算（${winner.detail}），剩余部分没有做静态分析。`;
+    case EVALUATE_REASONS.SCRIPT_STATIC_BUDGET:
+      return `需要确认：${winner.message}（${winner.detail}）`;
     case EVALUATE_REASONS.WORKSPACE_DELETE:
       return `已拦截物理删除：${deleted.length > 0 ? deleted.join('、') : '工作区内目标'} 位于当前工作区内，请改用 \`guardian_safe_delete\` 移入安全保险箱（可随时还原）。`;
     case EVALUATE_REASONS.REGENERABLE_CACHE:
@@ -753,6 +786,11 @@ function finalize(acc, context) {
     handled,
     allowed: effective === 'allow',
     reason: winner.reason,
+    // §3.6 对外契约：`confirmable` 为 true 才允许插件申请原生一次性确认。
+    // 只有「最终仍是 ask」的候选才可能为 true——strict（ask→deny）与 observe（ask→allow）
+    // 都不会弹卡；`blockers` 照实保留，让审计与报告能回答「这张卡为什么没出现」。
+    confirmable: effective === 'ask' && winner.confirmable === true,
+    blockers: winner.action === 'ask' ? winner.blockers : [],
     summary: summaryOf(effective, winner, acc, mode),
     redirectHint: hints[0] ?? '',
     redirectHints: hints,
@@ -775,7 +813,14 @@ function finalize(acc, context) {
     },
     overBudget: acc.overBudget === true || scan?.overBudget === true || scan?.truncated === true,
   };
-  return redactObject(result);
+  const redacted = redactObject(result);
+  if (acc.scriptClosure !== null) {
+    const trustedFindings = acc.scriptClosure.trustedFindings;
+    Object.assign(acc.scriptClosure, redactObject(acc.scriptClosure));
+    acc.scriptClosure.trustedFindings = trustedFindings;
+    redacted.executionClosure = acc.scriptClosure;
+  }
+  return redacted;
 }
 
 /**
@@ -804,13 +849,17 @@ export function createEvaluator(options = {}) {
     : createFsGuard(isPlainObject(options.fsGuard) ? { ...options.fsGuard, policy } : { policy });
   const fsApi = { ...(policy.fsApi ?? {}), ...(isPlainObject(options.fsApi) ? options.fsApi : {}) };
   const customAnalyzers = normalizeAnalyzers(options.customAnalyzers);
+  const trustedWorkspaceScripts = Array.isArray(options.trustedWorkspaceScripts) ? [...options.trustedWorkspaceScripts] : [];
   const now = typeof options.now === 'function' ? options.now : Date.now;
   const limits = {
     maxBytes: Number.isFinite(options.maxScriptBytes) ? options.maxScriptBytes : DEFAULT_SCRIPT_MAX_BYTES,
     maxDepth: Number.isFinite(options.maxScriptDepth) ? options.maxScriptDepth : DEFAULT_SCRIPT_MAX_DEPTH,
     maxFiles: Number.isFinite(options.maxScriptFiles) ? options.maxScriptFiles : DEFAULT_SCRIPT_MAX_FILES,
+    maxStaticFiles: Number.isFinite(options.maxStaticScriptFiles) ? options.maxStaticScriptFiles : MAX_STATIC_CLOSURE_FILES,
   };
-  const base = { mode, policy, processGuard, gitGuard, fsGuard, fsApi, now, limits, customAnalyzers };
+  // 脚本文件里的 ESM 静态 import 默认跟进闭包（C-001，与 HostSafe 同口径）；模块图单独按 MAX_STATIC_CLOSURE_FILES 限量，超限送审。
+  const followStaticImports = options.followStaticImports !== false;
+  const base = { mode, policy, processGuard, gitGuard, fsGuard, fsApi, now, limits, customAnalyzers, trustedWorkspaceScripts, followStaticImports };
 
   function ctxOf(overrides) {
     if (overrides === null || typeof overrides !== 'object') return base;
@@ -819,6 +868,9 @@ export function createEvaluator(options = {}) {
     if (typeof overrides.now === 'function') merged.now = overrides.now;
     if (isPlainObject(overrides.fsApi)) merged.fsApi = { ...base.fsApi, ...overrides.fsApi };
     if (Array.isArray(overrides.customAnalyzers)) merged.customAnalyzers = normalizeAnalyzers(overrides.customAnalyzers);
+    if (Array.isArray(overrides.trustedWorkspaceScripts)) merged.trustedWorkspaceScripts = [...overrides.trustedWorkspaceScripts];
+    if (typeof overrides.followStaticImports === 'boolean') merged.followStaticImports = overrides.followStaticImports;
+    if (Number.isFinite(overrides.maxStaticScriptFiles)) merged.limits = { ...merged.limits, maxStaticFiles: overrides.maxStaticScriptFiles };
     for (const key of ['maxScriptBytes', 'maxScriptDepth', 'maxScriptFiles']) {
       if (Number.isFinite(overrides[key])) merged.limits = { ...merged.limits, [key === 'maxScriptBytes' ? 'maxBytes' : key === 'maxScriptDepth' ? 'maxDepth' : 'maxFiles']: overrides[key] };
     }
@@ -849,44 +901,11 @@ export function createEvaluator(options = {}) {
     raiseBudget(acc, scan, '命令');
 
     // ① 两步文件中介：先补齐脚本闭包，再统一判级（脚本里的红线与命令里的红线同级）
-    const cwdByLine = statementCwdByLine(text, lang);
-    const seeds = scriptSeedsOf(scan, text, lang, cwdByLine)
-      .map((seed) => ({ ...seed, baseCwd: seed.baseCwd ?? ctx.cwd ?? null }));
-    const closure = collectScriptClosure(seeds, {
-      inlineWrites: createInlineScriptWrites(text, { lang, cwd: ctx.cwd ?? null, platform: ctx.policy.platform, resolve: (path, cwd) => resolveCommandTarget(path, ctx.policy, cwd) }),
-      policy: ctx.policy,
-      fsApi: ctx.fsApi,
-      now: ctx.now,
-      maxBytes: ctx.limits.maxBytes,
-      maxDepth: ctx.limits.maxDepth,
-      maxFiles: ctx.limits.maxFiles,
+    const { closure, cwdByLine } = evaluateScripts({
+      text, lang, scan, ctx, acc, raise, addTarget, reasons: EVALUATE_REASONS,
+      isTrustedWorkspaceScriptFinding,
     });
-    acc.findings.push(...closure.findings);
-    acc.scriptStats = { ...closure.stats };
-    for (const scanned of closure.scanned) {
-      addTarget(acc, { path: scanned.path, role: 'script', bytes: scanned.bytes, depth: scanned.depth, findings: scanned.findings });
-    }
-    for (const failure of closure.failures) {
-      // 三类「没审完」共用一个原因码 SCRIPT_BUDGET：文件数 / 深度 / 单文件字节都超了预算；
-      // 只有「读不到」才是 SCRIPT_UNREADABLE（那说明命令要执行的脚本根本不在场）。
-      const exceeded = failure.code === SCRIPT_FAILURE_CODES.FILES_EXCEEDED
-        || failure.code === SCRIPT_FAILURE_CODES.DEPTH_EXCEEDED
-        || failure.code === SCRIPT_FAILURE_CODES.TOO_LARGE;
-      const message = failure.code === SCRIPT_FAILURE_CODES.FILES_EXCEEDED
-        ? `本地脚本闭包超过文件数上限 ${ctx.limits.maxFiles}，剩余脚本没有做静态分析。`
-        : failure.code === SCRIPT_FAILURE_CODES.DEPTH_EXCEEDED
-          ? `本地脚本闭包递归深度超过上限 ${ctx.limits.maxDepth}，更深的执行体没有做静态分析。`
-          : failure.code === SCRIPT_FAILURE_CODES.TOO_LARGE
-            ? `本地脚本超过单文件字节预算 ${ctx.limits.maxBytes}，正文没有做完整静态分析：${failure.path}`
-            : `命令要执行的本地脚本读不到：${failure.path}`;
-      raise(acc, 'deny', exceeded ? EVALUATE_REASONS.SCRIPT_BUDGET : EVALUATE_REASONS.SCRIPT_UNREADABLE, {
-        message,
-        detail: `${failure.code}:${failure.path}`,
-        hints: [exceeded
-          ? '把脚本拆小、减少相互调用层数；不要用「层层套娃 / 超大脚本」把危险动作藏到扫描预算之外。'
-          : '把脚本放进当前工作区并确认路径正确，再重试；不要执行一个无法审阅的脚本。'],
-      });
-    }
+    acc.scriptClosure = closure;
 
     // ② 硬红线（命令 + 脚本合并后统一判）
     raiseHardFindings(acc, acc.findings, '命令/脚本', { policy: ctx.policy, cwdByLine, cwd: ctx.cwd });
@@ -905,6 +924,9 @@ export function createEvaluator(options = {}) {
       raise(acc, 'ask', EVALUATE_REASONS.GIT_CONFIRM, {
         message: `Git 判定抛错，无法完成审查：${asString(error?.message ?? error)}`,
         detail: 'git-guard-error',
+        // 与 git warn 共用 `git-confirm` reason，但 blocker 必须区分：本处是「没审完」而不是
+        // 「审完了需要确认」（§3.6 第 160 行：git-guard 异常一律 false）。
+        blockers: [ASK_BLOCKERS.GIT_GUARD_ERROR],
       });
     }
     if (git !== null) {
@@ -947,15 +969,24 @@ export function createEvaluator(options = {}) {
       });
     }
     acc.findings.push(...(Array.isArray(result.findings) ? result.findings : []));
-    if (typeof result.target === 'string' && result.target.length > 0) {
+    const patchEntries = result.kind === 'patch' && Array.isArray(result.entries) ? result.entries : null;
+    for (const entry of patchEntries ?? [result]) {
+      if (typeof entry.target !== 'string' || entry.target.length === 0) continue;
       addTarget(acc, {
-        path: result.target,
-        role: result.kind === 'read' ? 'read' : 'write',
-        zone: result.zone ?? null,
-        realTarget: result.realTarget ?? null,
+        path: entry.target,
+        role: entry.role === 'delete' ? 'delete' : (result.kind === 'read' ? 'read' : 'write'),
+        zone: entry.zone ?? null,
+        realTarget: entry.realTarget ?? null,
       });
     }
     raiseFileResult(acc, result);
+    const patchDeletes = (patchEntries ?? []).filter((entry) => entry.role === 'delete');
+    if (patchDeletes.length > 0) {
+      raiseDeletes(acc, patchDeletes.map((entry) => ({
+        ruleId: 'shell-recursive-delete', line: 1, dynamic: false, meta: { recursive: true },
+        targets: [typeof entry.target === 'string' && entry.target.length > 0 ? entry.target : entry.path],
+      })), { policy: ctx.policy, mode: ctx.mode, cwd: ctx.policy.workspaceRoot });
+    }
     runCustomAnalyzers(ctx.customAnalyzers, {
       kind: 'file', input: call, scan: null, findings: mergeFindings(acc.findings), policy: ctx.policy, mode: ctx.mode, targets: acc.targets,
     }, acc);

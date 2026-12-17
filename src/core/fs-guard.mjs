@@ -41,6 +41,13 @@
 //    目标不存在（新建文件）与 `lstat` 无法确认的形态一律放行——本模块的既有口径是
 //    「不因读不到而整体拒绝」，硬链接检查同样只加严、不制造新假阳性。
 //
+// ⑥ **`grep` / `glob`（DSH `dsh-tool-fs-search`）是读，不是另一套判定**。
+//    它们把**文件内容**（grep 的命中行）或**目录清单**带进上下文，与 `read` 同级，
+//    因此判定直接复用 `evaluateReadTarget`（凭据/禁区/链接逃逸一条不少）。
+//    这条缺口长期存在的原因正是「它们不是文件工具」——只按 read/write/edit 归族，
+//    凭据内容就能被 `grep -r . ~/.ssh` 整段搜出来。
+//    搜索根参数键与文件工具不同（`directory` / `dir` / `root`），见 `SEARCH_PATH_ARGUMENT_KEYS`。
+//
 // 裁决口径与 git-guard 一致：finding 严重度 ≥ high ⇒ `deny`；只有 medium/low ⇒ `warn`。
 
 import { lstatSync, realpathSync } from 'node:fs';
@@ -51,6 +58,17 @@ import { createFinding, mergeFindings } from './scan/common.mjs';
 import {
   REASONS, ZONES, classifyPath, createPolicy, isDriveRelativePath, normalizePath, translateMsysPath,
 } from './policy.mjs';
+
+// apply_patch 解析器唯一正本在 patch-parser.mjs。隔离测试会把本文件以 data: URL 载入，
+// 那里无法解析同目录相对导入；拿不到解析器时下面的占位解析器保持 fail-closed，绝不放过补丁。
+let parseApplyPatch = () => ({
+  ok: false, entries: [], error: 'internal-error',
+  reason: '补丁解析器不可用（隔离副本无法载入 patch-parser.mjs），按 fail-closed 失败。',
+});
+try {
+  const parser = await import(new URL('./patch-parser.mjs', import.meta.url).href);
+  if (typeof parser.parseApplyPatch === 'function') parseApplyPatch = parser.parseApplyPatch;
+} catch { /* 保留上面的 fail-closed 占位解析器 */ }
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 0. 常量与工具表
@@ -70,6 +88,26 @@ export const FILE_TOOL_CANONICAL = Object.freeze({ read: 'read', write: 'write',
 export const PATH_ARGUMENT_KEYS = Object.freeze([
   'file_path', 'filePath', 'path', 'target_file', 'TargetFile', 'targetFile',
   'absolute_path', 'AbsolutePath', 'filename', 'fileName',
+]);
+
+/**
+ * 搜索类工具（DSH `dsh-tool-fs-search` 的 `grep` / `glob`）→ **读族**。
+ *
+ * ⚠️ **刻意不并进 `FILE_TOOL_ALIASES`**：那张表被 `hooks/adapter.mjs` 的 `FILE_TOOL_KINDS`
+ * 交叉校验（`test/hooks.test.mjs` 的「工具名适配表与 core/fs-guard 的权威别名表不漂移」），
+ * 改它必须同步改适配层；只在别名表里加一方，测试立刻变红。`read_image` 走的是同一条路
+ * （`canonicalFileTool` 特判）。判定语义仍是读：搜索结果会把文件内容带进上下文。
+ */
+export const SEARCH_TOOL_NAMES = Object.freeze(['grep', 'glob']);
+
+/**
+ * 搜索类工具的「搜索根」参数键（各家真实形态；`path` 与文件工具同名但这里是目录）。
+ *
+ * 与 `PATH_ARGUMENT_KEYS` 分表的原因：`directory` / `dir` / `root` / `folder` 这几个键
+ * 在 read/write/edit 上没有语义，混进主表会悄悄改变那些工具的判定面。
+ */
+export const SEARCH_PATH_ARGUMENT_KEYS = Object.freeze([
+  'path', 'directory', 'dir', 'root', 'folder', 'cwd', 'basePath', 'base_path', 'search_path', 'searchPath',
 ]);
 
 /** 写入内容参数键（`edit` 的新内容可能落在这里的任意一个）。 */
@@ -141,6 +179,11 @@ export const FS_RULE_TABLE = Object.freeze({
     message: '写入内容包含 git 执行型配置键（hooksPath / fsmonitor / sshCommand）',
     hint: '不要在配置文件里注入执行型键。需要自定义传输或钩子时，由用户在会话外显式配置并告知即可。',
   }),
+  'fs.patch-malformed': Object.freeze({
+    severity: 'critical',
+    message: 'apply_patch 补丁畸形或无法解析，无法逐条核实全部改动（fail-closed）',
+    hint: '修正补丁格式后重试：完整包裹 "*** Begin Patch" / "*** End Patch"，文件段落使用合法的 Add/Update/Delete/Move to 标记，路径不得为空或含 ".."；或拆成较小的补丁。',
+  }),
 });
 
 export const FS_RULE_IDS = Object.freeze(Object.keys(FS_RULE_TABLE));
@@ -205,6 +248,18 @@ function asString(value) {
 export function canonicalFileTool(name) {
   const key = asString(name).trim().toLowerCase();
   if (key.length === 0) return null;
+  // DSH 0.3.0-rc.3 宿主专有文件工具：apply_patch（补丁级判定）与 read_image（只读文件语义）。
+  // 这两个名字不进 FILE_TOOL_ALIASES，避免与 hooks/adapter 的既有别名表交叉校验漂移。
+  if (key === 'apply_patch' || key === 'applypatch') {
+    return { kind: 'patch', canonical: 'apply_patch', alias: key };
+  }
+  if (key === 'read_image' || key === 'readimage') {
+    return { kind: 'read', canonical: 'read', alias: key };
+  }
+  // DSH `dsh-tool-fs-search` 的 grep / glob：目录级搜索，判到读族（理由见 SEARCH_TOOL_NAMES）。
+  if (SEARCH_TOOL_NAMES.includes(key)) {
+    return { kind: 'read', canonical: 'read', alias: key, search: key };
+  }
   for (const [kind, aliases] of Object.entries(FILE_TOOL_ALIASES)) {
     if (aliases.includes(key)) {
       return { kind, canonical: FILE_TOOL_CANONICAL[kind], alias: key };
@@ -231,6 +286,63 @@ export function pathArgumentOf(args) {
     if (found !== null) return { ...found, source: wrapper };
   }
   return null;
+}
+
+/**
+ * glob pattern 的字面量搜索根：取第一个通配符**之前**的目录部分。
+ *
+ * `~/.ssh/id_*` → `~/.ssh`；`src/*.mjs` → `src`；`**` 开头 → `''`（＝按工作区默认处理）；
+ * 无通配的 `~/.ssh/id_rsa` → 原样（它就是一个具体路径）。
+ * 不做通配展开、不碰磁盘，只回答「这次搜索的字面起点在哪」。
+ */
+function literalSearchRootOfPattern(pattern, platform) {
+  const text = asString(pattern).trim();
+  if (text.length === 0) return '';
+  const at = text.search(/[*?[\]{}]/);
+  if (at < 0) return text;
+  const before = text.slice(0, at);
+  if (before.length === 0) return '';
+  // 通配符紧跟分隔符（`~/.ssh/*`）⇒ 前缀已经是目录本身；否则最后一截是文件名片段（`~/.ssh/id_*`），
+  // 取它的父目录。纯根（`/`、`C:\`）保持原样，**绝不削成 `C:`**（那会变成驱动器相对路径）。
+  if (/[\\/]$/.test(before)) {
+    const trimmed = before.replace(/[\\/]+$/, '');
+    return trimmed.length === 0 || /^[A-Za-z]:$/.test(trimmed) ? before : trimmed;
+  }
+  const dir = pathApi(platform).dirname(before);
+  return dir === '' || dir === '.' ? before : dir;
+}
+
+/**
+ * 一次搜索的「根」（要判的目标）。
+ *
+ * 三级回落，缺一不可：
+ *   ① 显式搜索根参数键（`path` / `directory` / `dir` / `root` …）——最可信；
+ *   ② **仅 glob**：pattern 自带的字面量前缀。glob 的 pattern 本身就是路径，
+ *      `glob({ pattern: '~/.ssh/*' })` 不带任何根参数也能直指禁区，不判就是漏；
+ *      grep 的 pattern 是**内容正则**，不能当路径，故不参与；
+ *   ③ 都没有 ⇒ `source: 'workspace'`（宿主默认搜当前工作区），由调用方判工作区根本身。
+ *
+ * @param {object} args 工具入参
+ * @param {string} tool `grep` / `glob`
+ * @param {{platform?: string}} [options]
+ * @returns {{key: string|null, path: string|null, source: 'argument'|'pattern'|'workspace'}}
+ */
+export function searchRootOf(args, tool, options = {}) {
+  const platform = options.platform ?? process.platform;
+  if (args !== null && typeof args === 'object') {
+    for (const key of SEARCH_PATH_ARGUMENT_KEYS) {
+      if (!Object.prototype.hasOwnProperty.call(args, key)) continue;
+      const value = args[key];
+      if (typeof value === 'string' && value.trim().length > 0) {
+        return { key, path: value.trim(), source: 'argument' };
+      }
+    }
+    if (asString(tool).trim().toLowerCase() === 'glob') {
+      const prefix = literalSearchRootOfPattern(args.pattern, platform);
+      if (prefix.length > 0) return { key: 'pattern', path: prefix, source: 'pattern' };
+    }
+  }
+  return { key: null, path: null, source: 'workspace' };
 }
 
 /** 展开前导 `~`（`~/x`、`~\x`、单独的 `~`）。其余原样返回。 */
@@ -695,6 +807,137 @@ export function evaluateWriteTarget(target, options = {}) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// 3.5 apply_patch 补丁级判定（逐条复用既有 write 路径判定；Delete/Move 源标 deletion）
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** 从 parser 条目原文里取「新增/修改内容行」：仅 `+` 行并剥掉前缀（不把 `-` 删除行当注入）。 */
+function addedContentOf(entry) {
+  if (entry.op !== 'add' && entry.op !== 'update') return '';
+  const out = [];
+  for (const line of asString(entry.content).split('\n')) {
+    if (line.startsWith('+')) out.push(line.slice(1));
+  }
+  return out.join('\n');
+}
+
+/** parser 条目 → 规范化送审操作：Add/Update 判目标写入；Move 判目标写入 + 源文件删除；Delete 判删除。 */
+function patchOperationsOf(entries) {
+  const ops = [];
+  for (const entry of entries) {
+    if (entry === null || typeof entry !== 'object') continue;
+    const path = asString(entry.path);
+    const content = addedContentOf(entry);
+    if (entry.op === 'add') {
+      ops.push({ op: 'add', path, role: 'write', content });
+    } else if (entry.op === 'update') {
+      if (typeof entry.movedTo === 'string' && entry.movedTo.length > 0) {
+        // 移走 = 源文件被删除（删除语义），内容改动落在 Move 目标上。
+        ops.push({ op: 'update', path, role: 'delete', movedTo: entry.movedTo, content: '' });
+        ops.push({ op: 'move', path: entry.movedTo, role: 'write', content });
+      } else {
+        ops.push({ op: 'update', path, role: 'write', content });
+      }
+    } else if (entry.op === 'delete') {
+      ops.push({ op: 'delete', path, role: 'delete', content: '' });
+    } else if (entry.op === 'move') {
+      // parser 在源 Update 条目之后单独产出 Move 目标条目；目标写入已在源 Update 分支判过，避免重复。
+      if (!ops.some((item) => item.op === 'move' && item.path === path)) {
+        ops.push({ op: 'move', path, role: 'write', content: '' });
+      }
+    }
+  }
+  return ops;
+}
+
+function evaluatePatchOperation(operation, options) {
+  const contents = operation.role === 'write' && operation.content.length > 0 ? [operation.content] : [];
+  const evaluated = evaluateWriteTarget(operation.path, {
+    ...options, content: contents, tool: 'apply_patch',
+  });
+  return {
+    op: operation.op,
+    path: operation.path,
+    role: operation.role,
+    ...(operation.movedTo === undefined ? {} : { movedTo: operation.movedTo }),
+    ...(operation.role === 'write' && operation.content.length > 0 ? { content: operation.content } : {}),
+    verdict: evaluated.verdict,
+    findings: evaluated.findings,
+    reasons: evaluated.reasons,
+    target: evaluated.target,
+    realTarget: evaluated.realTarget,
+    realpathResolved: evaluated.realpathResolved,
+    zone: evaluated.zone,
+  };
+}
+
+function malformedPatchResult(parsed, options, base) {
+  const code = asString(parsed?.error) || 'internal-error';
+  const reasonText = asString(parsed?.reason) || 'apply_patch 补丁无法解析。';
+  const line = Number.isInteger(parsed?.line) ? parsed.line : null;
+  const finding = makeFinding('fs.patch-malformed', options, {
+    category: 'other',
+    message: `apply_patch 补丁解析失败（${code}）：${reasonText}`,
+    evidence: `patch-parser:${code}${line === null ? '' : `:line ${line}`}`,
+    meta: { error: code, code, reason: reasonText, line },
+  });
+  return {
+    ...base,
+    verdict: 'deny',
+    findings: [finding],
+    target: null,
+    realTarget: null,
+    zone: null,
+    reasons: [`patch-parse:${code}`, code],
+    pathKey: null,
+    entries: [],
+    error: code,
+    reason: reasonText,
+    patchError: { error: code, code, reason: reasonText, ...(line === null ? {} : { line }) },
+  };
+}
+
+function evaluatePatchToolCall(args, options, base) {
+  const parsed = parseApplyPatch(args);
+  if (parsed === null || typeof parsed !== 'object' || parsed.ok !== true) {
+    return malformedPatchResult(parsed, options, base);
+  }
+  const operations = patchOperationsOf(Array.isArray(parsed.entries) ? parsed.entries : []);
+  if (operations.length === 0) {
+    return malformedPatchResult({ error: 'no-operations', reason: '补丁解析后没有任何可核实操作，按 fail-closed 拒绝。' }, options, base);
+  }
+  const entries = operations.map((operation) => evaluatePatchOperation(operation, options));
+  const findings = mergeFindings(entries.flatMap((entry) => entry.findings));
+  const verdict = highestVerdict(findings);
+  const worst = entries.find((entry) => entry.verdict === 'deny')
+    ?? entries.find((entry) => entry.verdict === 'warn')
+    ?? entries[0];
+  const reasons = [];
+  const seen = new Set();
+  for (const entry of entries) {
+    for (const reason of entry.reasons) {
+      const text = asString(reason);
+      if (text.length === 0 || seen.has(text)) continue;
+      seen.add(text);
+      reasons.push(text);
+    }
+  }
+  return {
+    ...base,
+    verdict,
+    findings,
+    target: worst.target,
+    realTarget: worst.realTarget,
+    zone: worst.zone,
+    reasons,
+    pathKey: null,
+    entries,
+    error: '',
+    reason: '',
+    patchError: null,
+  };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
 // 4. 工具调用入口
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -705,7 +948,7 @@ function argumentsOf(call) {
       const parsed = JSON.parse(raw);
       return parsed !== null && typeof parsed === 'object' ? parsed : {};
     } catch {
-      return {};
+      return { input: raw };
     }
   }
   return raw !== null && typeof raw === 'object' ? raw : {};
@@ -716,6 +959,33 @@ function toolNameOf(call) {
   if (typeof direct === 'string') return direct;
   if (direct !== null && typeof direct === 'object' && typeof direct.name === 'string') return direct.name;
   return '';
+}
+
+/**
+ * 搜索类工具（grep / glob）的判定：把「搜索根」原样交给读侧判一遍。
+ *
+ * 三条口径：
+ *   ① 有搜索根 ⇒ 与 `read` **同判**（凭据实体 / 禁区 / 链接逃逸，含 realpath 穿透与多硬链接以外的全部读侧判据）；
+ *   ② glob 的 pattern 自带字面前缀 ⇒ 用那个前缀当根（见 `searchRootOf`），`reasons` 标 `search-pattern-root`；
+ *   ③ 都没有 ⇒ 宿主默认搜当前工作区，判工作区根本身（放行），`reasons` 标 `search-default-workspace`。
+ *
+ * ③ 显式标注而不是伪造 `no-path-argument`：那不是「无语义调用」，而是「确实审过工作区根」。
+ */
+function evaluateSearchToolCall(args, canonical, options, base) {
+  const policy = defaultPolicyOf(options);
+  const root = searchRootOf(args, canonical.search, { platform: policy.platform });
+  const target = root.path === null ? (policy.workspaceRoot ?? process.cwd()) : root.path;
+  const evaluated = evaluateReadTarget(target, { ...options, policy });
+  const reasons = root.source === 'argument'
+    ? evaluated.reasons
+    : [root.source === 'pattern' ? 'search-pattern-root' : 'search-default-workspace', ...evaluated.reasons];
+  return {
+    ...base,
+    ...evaluated,
+    reasons,
+    pathKey: root.key,
+    searchRoot: { tool: canonical.search, source: root.source, path: target },
+  };
 }
 
 /**
@@ -743,6 +1013,14 @@ export function evaluateFileToolCall(call, options = {}) {
     return { ...base, verdict: 'allow', findings: [], target: null, realTarget: null, zone: null, reasons: ['not-a-file-tool'], pathKey: null };
   }
   const args = argumentsOf(call);
+  if (canonical.kind === 'patch') {
+    return evaluatePatchToolCall(args, options, base);
+  }
+  // 搜索类（grep / glob）：搜索根可能来自 `directory` / `dir` / `root` 或 glob 的 pattern，
+  // 与 `pathArgumentOf` 的键集不同，故在通用路径分支之前分流。
+  if (canonical.search !== undefined) {
+    return evaluateSearchToolCall(args, canonical, options, base);
+  }
   const pathArg = pathArgumentOf(args);
   if (pathArg === null) {
     // 没有路径参数：不是本模块的判定面（例如某些工具的纯查询形态）。显式标注，不伪造「已审查」。

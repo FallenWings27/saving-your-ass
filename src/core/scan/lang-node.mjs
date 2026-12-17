@@ -39,19 +39,11 @@ const ARGV_EXEC_METHODS = new Set(['spawn', 'spawnSync', 'execFile', 'execFileSy
 const FS_MODULE_NAMES = ['fs', 'node:fs', 'fs/promises', 'node:fs/promises'];
 const CHILD_PROCESS_MODULE_NAMES = ['child_process', 'node:child_process'];
 
-/**
- * 约定俗成的命名空间名。**为什么需要这一条**：文件缺 `require`/`import` 声明（片段被单独送来扫描、
- * 或声明在另一个文件）时，`fs.rmSync(...)` 的接收者依然是 fs 模块——这是 Node 生态里唯一通行的叫法。
- * 只认这几个**明确以 fs 命名** 的标识符，不做模糊匹配（`myFs`/`fsExtra`/`memfs` 一律不算，
- * 否则 `graceful-fs`、`memfs` 这类第三方同名 API 会被误判）。
- */
+/** 约定俗成命名空间名（仅无显式导入声明时认领，不模糊匹配 `memfs` 等第三方库）。 */
 const CONVENTIONAL_FS_NAMESPACES = new Set(['fs', 'fsp', 'fsPromises', 'nodeFs', 'fsApi', 'fsProm']);
 const CONVENTIONAL_CHILD_NAMESPACES = new Set(['cp', 'childProcess', 'child_process', 'childProc']);
 
-/**
- * 路径档位 → 写盘/删除的严重度基线。**故意与 shell 侧不同**：写盘（`writeFile`）打在相对路径上是
- * 日常开发常态（`writeFileSync('out.json')`），而删除打在相对路径上已经要人确认。
- */
+/** 路径档位 → 写盘/删除严重度基线（相对写盘为日常常态 low，相对删除为 medium）。 */
 const WRITE_TIER_SEVERITY = {
   device: 'critical', root: 'critical', system: 'critical', credential: 'critical', home: 'critical',
   important: 'high', absolute: 'medium', parent: 'medium', relative: 'low',
@@ -90,16 +82,7 @@ function lineOf(source, index) {
   return line;
 }
 
-/**
- * 解析 `endIndex`（**不含**）之前那个接收者表达式。
- *
- * 三种形态必须分开建账：
- *   · `fs.rmSync(`            → `{ kind: 'alias', name: 'fs' }`
- *   · `require('fs').rmSync(` → `{ kind: 'call', name: 'require', arg: "'fs'" }`（裸扫法识别不了）
- *   · `fs.promises.rm(`       → `{ kind: 'alias', name: 'fs.promises' }`
- *
- * 返回 `null` 表示前面没有接收者（裸调用）。
- */
+/** 解析 `endIndex` 之前的接收者表达式（alias / require call / 链式访问；裸调用返回 null）。 */
 function receiverChainBefore(masked, source, endIndex) {
   let cursor = endIndex - 1;
   while (cursor >= 0 && /\s/.test(masked[cursor])) cursor -= 1;
@@ -155,11 +138,7 @@ function receiverAt(masked, source, nameStart) {
   return receiverChainBefore(masked, source, cursor) ?? { kind: 'bare', name: null };
 }
 
-/**
- * 模块字符串字面量（`'fs'` / `"node:fs"`）→ 去掉引号与 `node:` 前缀的模块名。
- * 这里用 `common.mjs` 的 `nodeLiteral` 是安全的：判的是**模块名**不是路径，
- * 不存在「`.``/` 被判成非字面量」这个误报面（见 `literalOf` 的注释）。
- */
+/** 模块字符串字面量（`'fs'` / `"node:fs"`）→ 去掉引号与 `node:` 前缀的模块名。 */
 function moduleNameOf(raw) {
   const literal = nodeLiteral(raw);
   if (literal.literal !== true) return null;
@@ -230,10 +209,7 @@ function collectModuleAliases(source, masked, moduleNames) {
   return { namespaces, bareMethods, renamed, unresolved: namespaces.size === 0 && bareMethods.size === 0 };
 }
 
-/**
- * 接收者是否指向目标模块（命名空间、`.promises` 链、`require('…')` 三种形态）。
- * 显式别名优先；没有声明时退到「约定俗成的命名空间名」——但**只认 fs/child_process 的专名**。
- */
+/** 接收者是否指向目标模块（显式别名优先，无声明时仅认专名）。 */
 function receiverIsModule(receiver, aliases, moduleNames, conventional) {
   if (receiver === null || receiver.kind === 'bare') return false;
   if (receiver.kind === 'call') {
@@ -248,17 +224,7 @@ function receiverIsModule(receiver, aliases, moduleNames, conventional) {
   return aliases.unresolved === true && conventional.has(base);
 }
 
-/**
- * 裸调用（`rmSync(...)`，前面没有接收者）是否指向标准库。
- *
- * 三级判据，从强到弱：
- *   ① 文件里有解构导入（`const { rmSync } = require('fs')` / `import { rmSync } from 'node:fs'`）→ 认；
- *   ② 文件里**完全没有**该模块的任何声明（送扫的是一段片段）且方法名带 `Sync` 后缀 → 认。
- *      只放 `Sync` 系（`rmSync`/`execSync`/`spawnSync`…）：这类名字与标准库的绑定强到几乎没有项目
- *      会重名定义；而 `rm(x)` / `exec(x)` / `fork(x)` 这种纯动词名在业务代码里到处都是，
- *      无声明时就认会把「用户自己的同名方法」全判成删除/子进程——典型误报，故不认。
- *      这类漏检由 `evaluate.mjs` 的「执行前重读全文」兜，不在本模块放大噪声。
- */
+/** 裸调用是否指向标准库：有解构导入即认，无声明片段仅认 `*Sync` 强绑定方法。 */
 function bareIsStdlib(aliases, method) {
   if (aliases.bareMethods.has(method)) return true;
   return aliases.unresolved === true && /Sync$/.test(method);
@@ -304,14 +270,7 @@ function callSitesOf(source, masked, method) {
   return out;
 }
 
-/**
- * 单个实参的 JS 字面量判定。
- *
- * **刻意不用 `common.mjs` 的 `nodeLiteral`**：那个函数是给 shell 目标用的，会把 `.`/`..` 路径段判成
- * 「非字面量」（shell 侧 `.`/`..` 是穿越信号）。可 Node 源码里 `fs.rm('./build')` 是最普通的相对
- * 路径写法——照搬那套口径会把日常删缓存误报成「动态目标」，这是实打实的误报源，不是保守。
- * 这里只判「是不是一个不含插值的字符串字面量」，`./` 与 `..` 一律按字面量处理，穿越性交给 policy。
- */
+/** 单个实参的 JS 字面量判定（不含插值的字符串字面量；`./` 与 `..` 交给下游 policy）。 */
 function literalOf(raw) {
   const text = String(raw ?? '').trim();
   if (text.length < 2) return { literal: false, value: null, why: '空实参' };
@@ -339,84 +298,26 @@ function targetOf(raw) {
 // 失效：let/var/再赋值/解构、同作用域重声明、遮蔽/TDZ/越界、process.env.TMP* 赋值、花括号不平衡；
 // 消费只看写/删目标位次（rm*/write*/truncate* 第一参；cp*/copyFile*/rename* 第二参）。
 
-/** 临时前缀必须是单段名字：无分隔符、无 `..`、无盘符、无插值。 */
-function isSafeTempPrefix(value) {
-  const text = String(value ?? '');
-  if (text.length === 0) return false;
-  if (text.includes('..')) return false;
-  if (/[\\/:]/.test(text)) return false;
-  if (text.includes('$')) return false;
-  return true;
-}
-
-/** `join(<已证实目录>, …)` 的后续段：不得越出那个目录。 */
-function isSafeSubPathSegment(value) {
-  const text = String(value ?? '');
-  if (text.length === 0) return false;
-  // `.` / `..` 作为**整段**出现时同样是穿越信号（`join(d, '..')`）
-  if (text === '.' || text === '..') return false;
-  if (/^[\\/]/.test(text)) return false;
-  if (/^[A-Za-z]:/.test(text)) return false;
-  if (text.includes('..')) return false;
-  if (text.includes(':')) return false;
-  if (text.includes('$')) return false;
-  return true;
-}
-
-/** 裸标识符（不带 `.` / 下标 / 调用）。 */
-function identOf(raw) {
-  const text = String(raw ?? '').trim();
-  return /^[A-Za-z_$][\w$]*$/.test(text) ? text : null;
-}
-
-/**
- * 把一段文本严格解析成**一个完整调用**：`[前缀.]名字(参数…)`，且调用之后不再有任何东西。
- * 任何多余字符（`.trim()`、`+ 'x'`、`|| …`）都让整条表达式退出「可证实」范围。
- */
+const isSafeTempPrefix = (v) => { const t = String(v ?? ''); return t.length > 0 && !t.includes('..') && !/[\\/:]/.test(t) && !t.includes('$'); };
+const isSafeSubPathSegment = (v) => { const t = String(v ?? ''); return t.length > 0 && t !== '.' && t !== '..' && !/^[\\/]/.test(t) && !/^[A-Za-z]:/.test(t) && !t.includes('..') && !t.includes(':') && !t.includes('$'); };
+const identOf = (raw) => { const t = String(raw ?? '').trim(); return /^[A-Za-z_$][\w$]*$/.test(t) ? t : null; };
+const memberKeyOf = (raw) => { const m = /^([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)$/.exec(String(raw ?? '').trim()); return m === null ? null : `${m[1]}.${m[2]}`; };
+/** 严格解析完整调用 `[前缀.]名字(参数…)`，调用后不得有尾随表达式。 */
 function parseWholeCall(text) {
   const raw = String(text ?? '').trim();
   const head = /^(?:([A-Za-z_$][\w$]*)\s*\.\s*)?([A-Za-z_$][\w$]*)\s*\(/.exec(raw);
   if (head === null) return null;
-  const openIndex = head[0].length - 1;
-  const call = callArgsAt(raw, openIndex);
-  if (call === null) return null;
-  if (raw.slice(call.end + 1).trim().length !== 0) return null;
+  const call = callArgsAt(raw, head[0].length - 1);
+  if (call === null || raw.slice(call.end + 1).trim().length !== 0) return null;
   return { qualifier: head[1] ?? null, name: head[2], args: call.args };
 }
-
 const MKDTEMP_QUALIFIERS = new Set(['fs', 'fsp', 'fsPromises', 'nodeFs', 'fsApi', 'fsProm']);
 const PATH_QUALIFIERS = new Set(['path', 'pathApi', 'nodePath', 'posix', 'win32']);
 const OS_QUALIFIERS = new Set(['os', 'nodeOs']);
-
-/** `[os.]tmpdir()` */
-function isTmpdirCall(text) {
-  const call = parseWholeCall(text);
-  if (call === null || call.name !== 'tmpdir' || call.args.length !== 0) return false;
-  return call.qualifier === null || OS_QUALIFIERS.has(call.qualifier);
-}
-
-/** `[path.]join(a, b, …)` → 参数列表；不是 join 返回 `null`。 */
-function joinArgsOf(text) {
-  const call = parseWholeCall(text);
-  if (call === null || call.name !== 'join' || call.args.length < 2) return null;
-  if (call.qualifier !== null && !PATH_QUALIFIERS.has(call.qualifier)) return null;
-  return call.args;
-}
-
-/** 静态字符串字面量的值；模板插值 / 变量 / 拼接一律 `null`。 */
-function staticLiteralOf(raw) {
-  const literal = literalOf(raw);
-  return literal.literal ? literal.value : null;
-}
-
-/** `join(tmpdir(), '<单段安全名>')`：临时沙盒的**根前缀**。 */
-function isTempRootPrefixExpression(text) {
-  const args = joinArgsOf(text);
-  if (args === null || args.length !== 2) return false;
-  if (!isTmpdirCall(args[0])) return false;
-  const prefix = staticLiteralOf(args[1]);
-  return prefix !== null && isSafeTempPrefix(prefix);
-}
+function isTmpdirCall(text) { const c = parseWholeCall(text); return c !== null && c.name === 'tmpdir' && c.args.length === 0 && (c.qualifier === null || OS_QUALIFIERS.has(c.qualifier)); }
+function joinArgsOf(text) { const c = parseWholeCall(text); return c !== null && c.name === 'join' && c.args.length >= 2 && (c.qualifier === null || PATH_QUALIFIERS.has(c.qualifier)) ? c.args : null; }
+function staticLiteralOf(raw) { const l = literalOf(raw); return l.literal ? l.value : null; }
+function isTempRootPrefixExpression(text) { const a = joinArgsOf(text); if (a === null || a.length !== 2 || !isTmpdirCall(a[0])) return false; const p = staticLiteralOf(a[1]); return p !== null && isSafeTempPrefix(p); }
 
 /** `[await] [fs.]mkdtemp[Sync](<根前缀 | 已证实绑定>)`。 */
 function isMkdtempExpression(text, proven) {
@@ -433,13 +334,13 @@ function isMkdtempExpression(text, proven) {
   return typeof proven === 'function' ? proven(ident) : proven.has(ident);
 }
 
-/** `join(<已证实目录>, '<安全段>' | <安全循环段变量>, …)`：沙盒内的子路径。 */
+/** `join(<已证实目录或对象属性>, '<安全段>' | <安全段常量/循环变量>, …)`：沙盒内的子路径。 */
 function isSubPathExpression(text, proven, segmentProven) {
   const args = joinArgsOf(text);
   if (args === null) return false;
   const hasDir = typeof proven === 'function' ? proven : (id) => proven.has(id);
   const hasSeg = typeof segmentProven === 'function' ? segmentProven : () => false;
-  const head = identOf(args[0]);
+  const head = identOf(args[0]) ?? memberKeyOf(args[0]);
   if (head === null || !hasDir(head)) return false;
   for (let i = 1; i < args.length; i += 1) {
     const seg = staticLiteralOf(args[i]);
@@ -855,72 +756,124 @@ function collectEligibleHelpers(source, masked, tree, blacklist) {
   return out;
 }
 
-function isTargetExprProven(raw, atIndex, scopeId, scopes, blacklist) {
+function mutatedObjectNames(masked) {
+  const out = new Set();
+  for (const m of masked.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:\.\s*[A-Za-z_$][\w$]*|\[[^[\]]*\])\s*(?:[-+*/%&|^]|\*\*|<<|>>>?|\?\?|\|\||&&)?=(?!=)/g)) out.add(m[1]);
+  for (const m of masked.matchAll(/(?<![\w$.])delete\s+([A-Za-z_$][\w$]*)\s*(?:\.|\[)/g)) out.add(m[1]);
+  for (const m of masked.matchAll(/\bObject\s*\.\s*(?:assign|defineProperty|defineProperties|setPrototypeOf)\s*\(\s*([A-Za-z_$][\w$]*)/g)) out.add(m[1]);
+  return out;
+}
+function makeDirLookup(scopes, blacklist, mutated, atIndex, scopeId) {
+  return (id) => {
+    const dot = id.indexOf('.');
+    if (dot < 0) return lookupBindingFlag(scopes, blacklist, id, atIndex, scopeId, 'proven');
+    const obj = id.slice(0, dot), prop = id.slice(dot + 1);
+    if (mutated.has(obj)) return false;
+    const hit = lookupScopeDecl(scopes, blacklist, obj, scopeId);
+    return hit !== null && !hit.decl.duplicate && !hit.decl.shadowOnly && atIndex >= hit.decl.usableFrom && hit.decl.provenProps?.has(prop) === true;
+  };
+}
+/** 工厂返回对象字面量的安全临时路径属性集：全函数体仅 1 处顶层 return、无展开/重键/三元、值均来自不可变沙盒。 */
+function factoryReturnedTempProps(fn, source, masked, scopes, blacklist, mutated) {
+  if (blacklist.has(fn.name)) return null;
+  const body = source.slice(fn.openBrace + 1, fn.bodyClose), bodyMasked = masked.slice(fn.openBrace + 1, fn.bodyClose);
+  if ([...bodyMasked.matchAll(/(?<![\w$.])return(?![\w$])/g)].length !== 1) return null;
+  let topReturn = -1;
+  for (let at = 0, depth = 0; at < bodyMasked.length; at += 1) {
+    const ch = bodyMasked[at];
+    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+    else if (ch === ')' || ch === ']' || ch === '}') depth -= 1;
+    else if (depth === 0 && bodyMasked.startsWith('return', at) && !/[\w$]/.test(bodyMasked[at - 1] ?? '') && !/[\w$]/.test(bodyMasked[at + 6] ?? '')) { topReturn = at; break; }
+  }
+  if (topReturn < 0) return null;
+  const from = topReturn + 6;
+  const returned = body.slice(from, statementEndAt(body, bodyMasked, from, true)).trim();
+  if (!returned.startsWith('{') || !returned.endsWith('}')) return null;
+  const entries = splitTopLevelCommas(returned.slice(1, -1));
+  if (entries.length === 0) return null;
+  const atIndex = fn.openBrace + 1 + from;
+  const isDir = makeDirLookup(scopes, blacklist, mutated, atIndex, fn.bodyScopeId);
+  const isSeg = (id) => lookupSegmentProven(scopes, blacklist, id, atIndex, fn.bodyScopeId);
+  const props = new Set(), seen = new Set();
+  for (const rawEntry of entries) {
+    const entry = rawEntry.trim();
+    if (!entry || entry.startsWith('...') || entry.startsWith('[')) return null;
+    const colon = topLevelCharIndex(entry, ':'), key = (colon < 0 ? entry : entry.slice(0, colon)).trim();
+    if (!/^[A-Za-z_$][\w$]*$/.test(key)) return null;
+    const valExpr = (colon < 0 ? key : entry.slice(colon + 1)).trim();
+    if (seen.has(key)) { props.delete(key); continue; }
+    seen.add(key);
+    const k = identOf(valExpr) ?? memberKeyOf(valExpr);
+    if ((k !== null && !blacklist.has(k) && isDir(k)) || isMkdtempExpression(valExpr, isDir) || isTempRootPrefixExpression(valExpr) || isSubPathExpression(valExpr, isDir, isSeg)) props.add(key);
+  }
+  return props.size > 0 ? props : null;
+}
+function isTargetExprProven(raw, atIndex, scopeId, scopes, blacklist, mutated) {
   const text = String(raw ?? '').trim();
   if (!text) return false;
-  const isDir = (id) => lookupBindingFlag(scopes, blacklist, id, atIndex, scopeId, 'proven');
+  const isDir = makeDirLookup(scopes, blacklist, mutated, atIndex, scopeId);
   const isSeg = (id) => lookupSegmentProven(scopes, blacklist, id, atIndex, scopeId);
-  const ident = identOf(text);
-  return ident !== null ? isDir(ident) : isSubPathExpression(text, isDir, isSeg);
+  const key = identOf(text) ?? memberKeyOf(text);
+  return key !== null ? isDir(key) : isSubPathExpression(text, isDir, isSeg);
 }
-
 /** 词法块作用域不动点溯源：花括号不平衡或环境变量被污染时 fail-closed 返回空。 */
 function analyzeTempSandbox(source, masked, rounds = 6) {
   if (poisonsTempEnvironment(source, masked)) return null;
   const tree = buildScopeTree(source, masked);
   if (tree === null) return null;
-  const blacklist = tempSandboxBlacklist(source, masked);
+  const blacklist = tempSandboxBlacklist(source, masked), mutated = mutatedObjectNames(masked);
   const constDecls = populateLoopAndVarDecls(source, masked, tree, blacklist);
   const helpers = collectEligibleHelpers(source, masked, tree, blacklist);
   const { scopes, scopeAt, arrowBodies, fnInfos } = tree;
-
+  for (const decl of constDecls) {
+    if (decl.duplicate || decl.shadowOnly || blacklist.has(decl.name)) continue;
+    const lit = staticLiteralOf(decl.expr);
+    if (lit !== null && isSafeSubPathSegment(lit)) scopes[decl.scopeId].segmentVars.set(decl.name, { usableFrom: decl.usableFrom });
+  }
   for (let round = 0; round < rounds; round += 1) {
     let changed = false;
     for (const decl of constDecls) {
-      if (decl.proven || decl.duplicate || decl.shadowOnly || blacklist.has(decl.name)) continue;
-      const isDir = (id) => lookupBindingFlag(scopes, blacklist, id, decl.rhsStart, decl.scopeId, 'proven');
+      if (decl.duplicate || decl.shadowOnly || blacklist.has(decl.name)) continue;
+      const isDir = makeDirLookup(scopes, blacklist, mutated, decl.rhsStart, decl.scopeId);
       const isSeg = (id) => lookupSegmentProven(scopes, blacklist, id, decl.rhsStart, decl.scopeId);
-      const call = parseWholeCall(decl.expr);
-      const fromFac = call !== null && call.qualifier === null && call.name !== decl.name
-        && lookupBindingFlag(scopes, blacklist, call.name, decl.declIndex, decl.scopeId, 'factoryProven');
-      if (fromFac || isMkdtempExpression(decl.expr, isDir) || isTempRootPrefixExpression(decl.expr) || isSubPathExpression(decl.expr, isDir, isSeg)) {
-        decl.proven = true;
-        changed = true;
+      const call = parseWholeCall(String(decl.expr ?? '').trim().replace(/^await\s+/, ''));
+      if (!decl.proven) {
+        const fromFac = call !== null && call.qualifier === null && call.name !== decl.name && lookupBindingFlag(scopes, blacklist, call.name, decl.declIndex, decl.scopeId, 'factoryProven');
+        if (fromFac || isMkdtempExpression(decl.expr, isDir) || isTempRootPrefixExpression(decl.expr) || isSubPathExpression(decl.expr, isDir, isSeg)) { decl.proven = true; changed = true; }
+      }
+      if (!decl.provenProps && call !== null && call.qualifier === null && call.name !== decl.name) {
+        const fnHit = lookupScopeDecl(scopes, blacklist, call.name, decl.scopeId);
+        if (fnHit !== null && !fnHit.decl.duplicate && !fnHit.decl.shadowOnly && decl.declIndex >= fnHit.decl.usableFrom && fnHit.decl.factoryProps?.size > 0) { decl.provenProps = fnHit.decl.factoryProps; changed = true; }
       }
       if (!decl.factoryProven) {
         const arrow = /^(?:async\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>\s*([\s\S]+)$/.exec(decl.expr);
         if (arrow !== null) {
           const rel = masked.slice(decl.rhsStart, decl.usableFrom).indexOf('=>');
           const arrowScope = rel >= 0 ? (arrowBodies.get(decl.rhsStart + rel) ?? decl.scopeId) : decl.scopeId;
-          const isArrowDir = (id) => lookupBindingFlag(scopes, blacklist, id, decl.usableFrom, arrowScope, 'proven');
-          if (isMkdtempExpression(arrow[1].trim(), isArrowDir)) { decl.factoryProven = true; changed = true; }
+          if (isMkdtempExpression(arrow[1].trim(), makeDirLookup(scopes, blacklist, mutated, decl.usableFrom, arrowScope))) { decl.factoryProven = true; changed = true; }
         }
       }
     }
     for (const fn of fnInfos) {
-      if (fn.decl && !fn.decl.factoryProven && !fn.decl.duplicate && !blacklist.has(fn.name)
-        && factoryReturnsTemp(fn, source, masked, scopes, blacklist)) { fn.decl.factoryProven = true; changed = true; }
+      if (!fn.decl || fn.decl.duplicate || blacklist.has(fn.name)) continue;
+      if (!fn.decl.factoryProven && factoryReturnsTemp(fn, source, masked, scopes, blacklist)) { fn.decl.factoryProven = true; changed = true; }
+      const objProps = factoryReturnedTempProps(fn, source, masked, scopes, blacklist, mutated);
+      if (objProps !== null && (!fn.decl.factoryProps || objProps.size > fn.decl.factoryProps.size)) { fn.decl.factoryProps = objProps; changed = true; }
     }
     for (const helper of helpers) {
-      const bodyScope = scopes[helper.fn.bodyScopeId];
-      const extCalls = helper.calls.filter((c) => !c.isSelf);
-      const selfCalls = helper.calls.filter((c) => c.isSelf);
+      const bodyScope = scopes[helper.fn.bodyScopeId], extCalls = helper.calls.filter((c) => !c.isSelf), selfCalls = helper.calls.filter((c) => c.isSelf);
       for (const param of helper.eligibleParams) {
         const pd = bodyScope.decls.get(param.name);
         if (!pd || pd.proven || pd.duplicate || pd.shadowOnly) continue;
-        if (extCalls.every((c) => c.args[param.index] !== undefined && isTargetExprProven(c.args[param.index], c.index, c.scope, scopes, blacklist))
-          && selfCalls.every((c) => c.args[param.index] !== undefined && (identOf(c.args[param.index]) === param.name || isTargetExprProven(c.args[param.index], c.index, c.scope, scopes, blacklist)))) {
-          pd.proven = true;
-          changed = true;
-        }
+        if (extCalls.every((c) => c.args[param.index] !== undefined && isTargetExprProven(c.args[param.index], c.index, c.scope, scopes, blacklist, mutated))
+          && selfCalls.every((c) => c.args[param.index] !== undefined && (identOf(c.args[param.index]) === param.name || isTargetExprProven(c.args[param.index], c.index, c.scope, scopes, blacklist, mutated)))) { pd.proven = true; changed = true; }
       }
     }
     if (!changed) break;
   }
-
   const provenNames = new Set();
   for (const s of scopes) for (const d of s.decls.values()) if (d.proven && !d.duplicate && !d.shadowOnly && !blacklist.has(d.name)) provenNames.add(d.name);
-  return { provenNames, resolveAt: (raw, atIndex) => isTargetExprProven(raw, atIndex, scopeAt(atIndex), scopes, blacklist) };
+  return { provenNames, resolveAt: (raw, atIndex) => isTargetExprProven(raw, atIndex, scopeAt(atIndex), scopes, blacklist, mutated) };
 }
 
 const SANDBOX_RESOLVERS = new WeakMap();
@@ -1118,11 +1071,7 @@ function dynamicDispatchFindings(source, masked, aliases, lang) {
       }));
   }
 
-  // ② eval(...) / Function(...)：字符串当代码执行。
-  // `Function(...)` **不带 new 也照样构造函数**（`Function('return 1')` 等价于 `new Function(...)`），
-  // 是 `eval` 的直接替身；`globalThis.Function(...)` 同理。故三种形态一并拦：
-  //   · `new Function(` / `Function(` / `globalThis.Function(` / `window.Function(`
-  //   · 但不误伤 `createFunction(` / `myFunction(`（前面是标识符字符时不算裸构造器）
+  // ② eval(...) / Function(...)（含裸 Function / globalThis.Function / new Function）。
   for (const pattern of [/(?<![\w$.])eval\s*\(/g, /(?<![\w$])(?:[A-Za-z_$][\w$]*\.)?Function\s*\(/g]) {
     let match = pattern.exec(masked);
     while (match !== null) {

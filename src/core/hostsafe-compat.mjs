@@ -1,4 +1,4 @@
-// src/core/hostsafe-compat.mjs — HostSafe 三态口径 ↔ dsh-guardian 四态裁决的**同核适配桥**（零第三方运行依赖）。
+// src/core/hostsafe-compat.mjs — HostSafe 三态口径 ↔ Saving Your Ass 四态裁决的**同核适配桥**（零第三方运行依赖）。
 //
 // 定位：给宿主 `tools/pre-execute` 与 `hostsafe_check` 提供「HostSafe 对外形状」的输出，内部
 // **100% 调用本仓权威实现**（evaluate / policy / process-guard / redact / scan）。本文件不复制任何
@@ -18,11 +18,10 @@
 //   未知 action → deny    fail-closed：不认识的档位绝不当成放行
 //
 // ═══ 闭包绑定（与 HostSafe `closureKeyOf` 语义一致）═══
-//   脚本主体与它读到的子脚本/静态引用一起绑定：`computeClosureKey` 把「规范化路径 + 文件 sha256」
-//   排序后哈希，任一成员改 1 字节 ⇒ 闭包键必变 ⇒ 既有批复/Pin 立刻失配。闭包集合取自**本次裁决真实
-//   读过的文件**：读的时机就是 `evaluate.mjs` 两步文件中介读它的时机，因此既不重新实现一遍闭包发现，
-//   也不存在「读完再被改」的窗口。闭包只有一个文件时不产出闭包键（与 HostSafe 一致：此时主体键退回
-//   根文件哈希，既有批复不会因为升级而集体作废）。
+//   脚本主体与它读到的子脚本/静态引用一起绑定：`computeClosureKey` 把 authority closure 的
+//   `canonicalKey + sha256` 全量排序后哈希；任一成员改 1 字节 ⇒ 闭包键必变。兼容桥只消费 verdict 的
+//   `executionClosure`，不重新读盘、不另建集合。不完整闭包不产键并至少送审；单文件完整闭包维持旧版
+//   `closure_key=null` 行为，主体键仍退回根文件哈希。
 //
 // ═══ 归因粒度（明确写出来，避免下游误读）═══
 //   `evaluate.mjs` 一次裁决只给「命令 + 全部脚本」一个总档位，不按脚本分别给档位。故本条命令读到的
@@ -63,9 +62,6 @@ export const COMPAT_REASONS = Object.freeze({
   SCRIPT_MEMBER: 'closure-member',
   SCAN_OVER_BUDGET: 'scan-over-budget',
 });
-
-/** 闭包成员记录上限（与 evaluate 的 `maxScriptFiles` 同量级；防一次失控读取把结果撑爆）。 */
-const MAX_RECORDED_READS = 64;
 
 /** policy 缓存上限（同一进程里宿主可能轮换多个工作区）。 */
 const MAX_POLICY_CACHE = 32;
@@ -262,13 +258,8 @@ export function mapVerdictToHostSafe(verdict, options = {}) {
 
 // ── 3. 闭包键与主体键（与 HostSafe closureKeyOf / subjectKey 语义一致）────────────────────
 
-/** 一条闭包成员是否可认证（路径与 sha256 都在场）。 */
-function closureMemberUsable(item) {
-  return asString(item?.path).trim().length > 0 && asString(item?.sha256).trim().length > 0;
-}
-
 /**
- * 闭包键：把「规范化路径 + 文件 sha256」按路径排序后一起哈希。
+ * 闭包键：把 authority 提供的「canonicalKey + 文件 sha256」排序后一起哈希。
  *
  * 为什么不能只用根文件哈希：批复批的是「这一次执行会碰到的全部代码」，脚本调脚本时真正干活的往往是
  * 子件；子件改一个字节而根文件纹丝不动，只看根哈希就会放行一份没人看过的代码。
@@ -276,19 +267,20 @@ function closureMemberUsable(item) {
  *
  * 空集合或任一成员不可认证时返回 `null`——绝不用一个「看起来权威」的键掩盖「有一份没读到」。
  *
- * @param {{path: string, sha256: string}[]} closure
- * @param {string} [platform] 路径规范化用平台（缺省当前平台）
+ * @param {{members: object[], complete: boolean}|object[]} closure
+ * @param {string} [platform] 保留的兼容参数（canonicalKey 已由权威闭包规范化）
  * @returns {string|null}
  */
 export function computeClosureKey(closure, platform = process.platform) {
-  const list = asArray(closure);
+  if (closure?.complete === false) return null;
+  const list = Array.isArray(closure) ? closure : asArray(closure?.members);
   if (list.length === 0) return null;
   const parts = [];
   for (const item of list) {
-    if (!closureMemberUsable(item)) return null;
-    const pathKey = normalizePath(asString(item.path).trim(), { platform });
-    const sha = asString(item.sha256).trim().toLowerCase();
-    parts.push(`${pathKey}:${sha}`);
+    const key = asString(item?.canonicalKey).trim();
+    const sha = asString(item?.sha256).trim().toLowerCase();
+    if (key.length === 0 || sha.length === 0) return null;
+    parts.push(`${key}:${sha}`);
   }
   parts.sort();
   return sha256Hex(parts.join('\n'));
@@ -310,6 +302,7 @@ function closureKeyBoundTo(subject) {
  * @returns {string}
  */
 export function computeSubjectKey(subject, platform = process.platform) {
+  if (subject?.closure_complete === false) return null;
   const sha = asString(subject?.sha256).trim();
   const bound = closureKeyBoundTo(subject);
   if (asString(subject?.kind).trim() === 'script') {
@@ -359,31 +352,15 @@ function createScriptReaders(request) {
 }
 
 /**
- * 记录读取面的 fs 替身：裁决每读一份脚本就顺手记下它的 sha256 与字节数。
+ * 为 evaluator 装配兼容读接口，不记录文件内容或重建成员集合。
  *
- * 为什么这样取闭包：`evaluate.mjs` 的两步文件中介是**唯一**的闭包发现实现，若在这里再走一遍目录/
- * 引用解析，就会出现第二份「哪些文件算闭包」的逻辑。读取面替身只观察、不判定，读到什么就绑什么。
+ * 闭包发现、执行字节和哈希统一由 `evaluate.mjs` 的两步文件中介产出；这里仅保留注入 reader 适配。
  */
-function createRecordingFs(request, platform) {
+function scriptFsApi(request) {
   const base = createScriptReaders(request);
-  const order = [];
-  const seen = new Set();
-  const record = (path, raw) => {
-    const pathKey = normalizePath(asString(path).trim(), { platform });
-    if (seen.has(pathKey) || order.length >= MAX_RECORDED_READS) return;
-    seen.add(pathKey);
-    order.push(Object.freeze({ path: asString(path), sha256: sha256Hex(raw), bytes: byteLengthOf(raw) }));
-  };
   return {
-    fsApi: {
-      stat: (path) => base.stat(path),
-      readFile: (path) => {
-        const raw = base.read(path);
-        record(path, raw);
-        return raw;
-      },
-    },
-    entries: () => order.slice(),
+    stat: (path) => base.stat(path),
+    readFile: (path) => base.read(path),
   };
 }
 
@@ -458,8 +435,10 @@ function scriptTargetIndex(verdict, platform) {
   return index;
 }
 
-function subjectsOf(verdict, closure, closureKey, context) {
+function subjectsOf(verdict, executionClosure, closureKey, context) {
   const { action, command, lang, platform } = context;
+  const closure = asArray(executionClosure?.members);
+  const complete = executionClosure?.complete !== false;
   const commandSubject = {
     kind: 'command',
     path: null,
@@ -467,6 +446,8 @@ function subjectsOf(verdict, closure, closureKey, context) {
     sha256: sha256Hex(command),
     closure,
     closure_key: closureKey,
+    closure_complete: complete,
+    closure_failures: asArray(executionClosure?.failures),
     issues: issuesOfVerdict(action, verdict),
     notes: [],
   };
@@ -490,6 +471,8 @@ function subjectsOf(verdict, closure, closureKey, context) {
       sha256: entry.sha256,
       closure,
       closure_key: closureKey,
+      closure_complete: complete,
+      closure_failures: asArray(executionClosure?.failures),
       issues: issuesOfScriptTarget(action, verdict, target),
       notes: [{
         code: COMPAT_REASONS.SCRIPT_MEMBER,
@@ -526,18 +509,22 @@ export function inspectHostSafeCommand(request = {}) {
   const req = request ?? {};
   const policy = policyFor(req);
   const platform = policy.platform;
-  const recording = createRecordingFs(req, platform);
   const evaluator = createEvaluator({
     policy,
     processGuard: req.processGuard,
-    fsApi: recording.fsApi,
+    fsApi: scriptFsApi(req),
     mode: req.mode,
   });
   const command = asString(req.command);
   const lang = commandLangOf(req);
   const verdict = evaluator.evaluateCommand(command, { lang, cwd: req.cwd, mode: req.mode });
-  const closure = recording.entries();
-  const closureKey = closure.length > 1 ? computeClosureKey(closure, platform) : null;
+  const executionClosure = verdict?.executionClosure ?? {
+    members: [], complete: false, failures: [{ code: 'execution-closure-missing', path: null }],
+  };
+  const closure = asArray(executionClosure.members);
+  const closureKey = executionClosure.complete === true && closure.length > 1
+    ? computeClosureKey(executionClosure, platform)
+    : null;
   const extra = runExtraAnalyzers(req.extraAnalyzers, {
     kind: 'command',
     command,
@@ -549,7 +536,15 @@ export function inspectHostSafeCommand(request = {}) {
   });
   let action = baseActionOf(verdict, req.workspaceDeleteAction);
   if (extra.action !== null) action = escalateHostSafeAction(action, extra.action);
-  const subjects = subjectsOf(verdict, closure, closureKey, { action, command, lang, platform });
+  if (executionClosure.complete === false) action = escalateHostSafeAction(action, 'review');
+  const subjects = subjectsOf(verdict, executionClosure, closureKey, { action, command, lang, platform });
+  if (executionClosure.complete === false) {
+    subjects[0].notes.push({
+      code: 'execution-closure-incomplete',
+      failures: asArray(executionClosure.failures),
+      detail: '执行闭包不完整，无法生成稳定批准键，必须复核',
+    });
+  }
   if (extra.notes.length > 0) subjects[0].notes.push(...extra.notes);
   return redactObject({ action, subjects, guardianVerdict: verdict });
 }

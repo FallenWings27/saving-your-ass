@@ -21,6 +21,7 @@ export * from './lang-node.mjs';
 export * from './lang-python.mjs';
 export * from './credentials.mjs';
 export * from './process-remote.mjs';
+export { scanR5Bypass } from './shell-r5-bypass.mjs';
 
 import {
   FINDING_SEVERITIES,
@@ -49,6 +50,7 @@ import {
 import { scanCredentialText } from './credentials.mjs';
 
 import { extractProcessTargets, scanProcessRemote } from './process-remote.mjs';
+import { scanR5Bypass } from './shell-r5-bypass.mjs';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 0. 预算与上限
@@ -479,6 +481,9 @@ function scanRecursive(text, langHint, state, options) {
   const lang = guessLanguage(source, langHint);
   const findings = [];
   findings.push(...scanByLanguage(source, lang, options));
+  // R-5 前四类绕过（.NET/CIM、全限定名与间接调用、搬走建链、wsl/perl 跨解释器）：
+  // 纯扫描子模块，只往 findings 里加发现；判档仍由 evaluate 的 policy 通道完成。
+  findings.push(...scanR5Bypass(source, lang, { existing: findings, cwd: options.cwd }));
   // 凭据扫描独立于语言族：读凭据 / 外发 / 云同步泄漏在哪一族 shell 里都可能发生
   findings.push(...scanCredentialText(source, { lang: SCANNABLE_LANGS.has(lang) ? lang : 'posix' }));
   // 进程 / 电源 / 计划任务 / 远端：只对 shell 族有意义（node/python 源码由各自模块处理）
