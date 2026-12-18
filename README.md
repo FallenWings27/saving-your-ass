@@ -6,7 +6,7 @@
 
 **A safety net for full-access AI agents: a wrong command still cannot reach your drives, personal files, or credentials — with no OS sandbox lockouts and no script-review screens nobody can read.**
 
-> **Status**: release candidate `1.0.0-rc.1` — see [CHANGELOG](CHANGELOG.md), which also lists what this candidate does not yet guarantee. The last published version is `0.1.0`. Powered by **Mirai Engine**. Requires Node.js `>=20` and runs inside DSH; the exact host versions it targets are stated once, under [Quick start and configuration](#quick-start-and-configuration).
+> **Status**: stable `1.0.0` — see [CHANGELOG](CHANGELOG.md), which also lists what this release does not yet guarantee. Powered by **Mirai Engine**. Requires Node.js `>=20` and runs inside DSH; the exact host versions it targets are stated once, under [Quick start and configuration](#quick-start-and-configuration).
 
 ### 30-second start
 
