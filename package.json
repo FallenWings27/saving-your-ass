@@ -63,7 +63,17 @@
     "full-access",
     "soft-delete",
     "vault",
-    "data-protection"
+    "data-protection",
+    "safety",
+    "guard",
+    "trash",
+    "anti-delete",
+    "danger-full-access",
+    "host-protection",
+    "防误删",
+    "保险箱",
+    "安全插件",
+    "全权限护栏"
   ],
   "license": "FSL-1.1-MIT",
   "engines": {
