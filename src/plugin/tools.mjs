@@ -18,6 +18,7 @@ import {
   safeDelete,
   restore,
   listVault,
+  pruneVault,
   VaultError,
   VAULT_ERRORS,
   assertValidEntryId,
@@ -227,6 +228,11 @@ export function createGuardianToolDefinitions(options = {}) {
         const result = vaultErrorResult(error);
         emit(this.name, result);
         return result;
+      }
+      try {
+        pruneVault(vault);
+      } catch (error) {
+        try { logger?.warn?.('[dsh-guardian] 保险箱自动清理失败（不影响本次移入）：', error); } catch { /* 静默 */ }
       }
       const result = redactObject({
         ok: moved.refused.length === 0,

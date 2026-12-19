@@ -22,7 +22,7 @@
 // fail-closed 口径：
 //   - 内部异常若涉及高危命令 / 原生文件操作 → 立即硬拒（deny）；
 //   - 否则放行并 warn；
-//   - ask 裁决在当前 Phase 1 无交互白话卡 / 无交互通道 / 子代理调用下 fail-closed 拒绝，
+//   - ask 裁决在无交互确认通道 / 子代理调用 / 显式 interactiveAsk:false 时 fail-closed 拒绝，
 //     返回清晰白话说明与改道建议；仅当调用方显式提供 `interactiveAsk: true` 时才返回 ask 决策。
 //   - `exec.host` 非空（DSH 0.3.0-rc.3 起的远端执行宿主）→ 一律 `exec-host-unsupported` 硬拒：
 //     本守卫只保护本机，远端路径 / 进程 / 凭据清单都不能用本机口径解释，绝不拿本机 fsApi / home 去猜远端路径。
@@ -51,10 +51,14 @@ const NATIVE_ARGV_TOOL_NAMES = Object.freeze(['native-argv', 'native_exec', 'nat
 
 /** shell 命令文本可能所在的实参键（与 evaluate.mjs 同源，这里只做「有没有正文」的判定）。 */
 const SHELL_COMMAND_KEYS = Object.freeze([
-  'command', 'cmd', 'commandLine', 'command_line', 'script', 'shellCommand', 'input',
+  'command', 'cmd', 'commandLine', 'command_line', 'script', 'shellCommand', 'input', 'text',
 ]);
 
 /** 交互 ask 的改道建议（白话，含 guardian_safe_delete 引导）。 */
+const ASK_REVIEW_HINT = Object.freeze({
+  en: 'Review the impact card and allow this once only if the change is expected; otherwise refuse and use a safe alternative (for deletions, guardian_safe_delete moves targets into the recoverable vault).',
+  'zh-CN': '请先看影响卡：确认改动符合预期才「仅放行一次」；否则拒绝并改用安全做法（删除类操作可用 guardian_safe_delete 移入可还原的保险箱）。',
+});
 const ASK_HINT = '当前没有可交互的确认通道（无交互白话卡 / 无交互通道 / 子代理调用）。请改用安全路径：把要删除的目标交给 guardian_safe_delete({ paths: [...] }) 移入保险箱（可 guardian_restore 一键还原）；把越界读写改成工作区内的字面量路径；需要人工确认的操作请你本人在终端执行后重试。';
 
 function asString(value) {
@@ -266,7 +270,7 @@ function agentIdOf(exec) {
  *
  * 宿主 pipeline 的 serviceAsk 在没有 approval 服务 / 没有 agent / 子代理调用时本来就会把 ask
  * 降成 deny —— 但那发生在 pre-execute 之后；我们在 pre-execute 就先拒，并给出中文改道说明。
- * 只有调用方显式声明 `interactiveAsk: true`（Phase 2 交互白话卡接好之后）才返回 ask 决策。
+ * 只有 `interactiveAsk: true`（装配层默认开启）时才返回 ask 决策，交给宿主原生确认界面。
  */
 function askDecision(verdict, { interactiveAsk }) {
   const reason = verdict?.summary && asString(verdict.summary).length > 0
@@ -275,8 +279,8 @@ function askDecision(verdict, { interactiveAsk }) {
   if (interactiveAsk === true) {
     return {
       kind: 'ask',
-      reason: `${reason}\n${ASK_HINT}`,
-      displayReason: { en: `${reason}\nNo interactive approval channel is available in this phase; choose a safe alternative.`, 'zh-CN': `${reason}\n${ASK_HINT}` },
+      reason: `${reason}\n${ASK_REVIEW_HINT['zh-CN']}`,
+      displayReason: { en: `${reason}\n${ASK_REVIEW_HINT.en}`, 'zh-CN': `${reason}\n${ASK_REVIEW_HINT['zh-CN']}` },
     };
   }
   return {
@@ -332,24 +336,38 @@ function auditEvent(options, event) {
  * @param {object} [options]
  * @param {'balanced'|'strict'|'observe'} [options.mode='balanced']
  * @param {object} [options.evaluator] 注入的 evaluateToolCall 裁决器（测试夹具用）
- * @param {boolean} [options.interactiveAsk=false] 是否已有交互确认通道（Phase 1 恒 false）
+ * @param {boolean} [options.interactiveAsk=false] 是否已有交互确认通道（本函数缺省 false；装配层 wire.mjs 默认传 true）
  * @param {(event:object)=>void} [options.onEvent] 脱敏审计回调
  * @param {object} [options.logger] console-like 记录器
  * @returns {{installed:boolean, protected:boolean, reason?:string, dispose:()=>void}}
  */
 /**
  * ask 决策的白话影响卡：由装配层注入 `humanizeAsk(verdict)`（wire.mjs 里接 humanizer）。
- * 本文件刻意不 import `../humanizer/`——`test/plugin-monotonic.test.mjs` 的 D1 只放行
+ * 本文件刻意不 import `../humanizer/`——依赖白名单测试只放行
  * `node:` / `../core/` / `../vault/` 三类依赖，注入既满足「ask 给白话卡」又不破坏该契约。
  * 卡片生成失败一律不影响裁决本身。
  */
-function askReasonWithCard(verdict, baseReason, options) {
+function askCardOf(verdict, options) {
   const enrich = typeof options?.humanizeAsk === 'function' ? options.humanizeAsk : null;
-  if (!enrich) return baseReason;
+  if (!enrich) return null;
   try {
-    const text = enrich(verdict);
-    if (typeof text === 'string' && text.trim().length > 0) return `${baseReason}\n\n${text}`;
+    const value = enrich(verdict);
+    if (typeof value === 'string') {
+      const zh = value.trim();
+      return zh.length > 0 ? { zh, en: zh } : null;
+    }
+    if (value !== null && typeof value === 'object') {
+      const zh = asString(value['zh-CN'] ?? value.zh).trim();
+      const en = asString(value.en).trim();
+      if (zh.length > 0 || en.length > 0) return { zh: zh || en, en: en || zh };
+    }
   } catch { /* 卡片生成失败绝不改变裁决 */ }
+  return null;
+}
+
+function askReasonWithCard(verdict, baseReason, options) {
+  const card = askCardOf(verdict, options);
+  if (card !== null) return `${baseReason}\n\n${card.zh}`;
   return baseReason;
 }
 
@@ -416,8 +434,12 @@ export function installGuardianGuard(ctx, options = {}) {
   const consumedApprovals = new WeakSet();
   const disposers = [];
 
-  function approvalInput(exec, verdict) {
-    return { exec, verdict, context: { ...approvalContextOf(exec, verdict), mode: activeMode() } };
+  function approvalInput(exec, verdict, card = null) {
+    const context = { ...approvalContextOf(exec, verdict), mode: activeMode() };
+    if (card !== null && context.displayReason === undefined) {
+      context.displayReason = { en: card.en, 'zh-CN': card.zh };
+    }
+    return { exec, verdict, context };
   }
 
   /**
@@ -426,7 +448,7 @@ export function installGuardianGuard(ctx, options = {}) {
    * 为什么必须带档位：`pending` 是为了「pre-execute 判过之后，同步 guard 直接复用、不再重算」，
    * 但它同时把结论缓存到了 `exec` 对象上。同一个 `exec` 被复用（重试 / 重复提交 / 宿主内层
    * 再走一遍同一条调用）时，若期间 Web 面板切过档，直接返回旧原因就会变成
-   * 「observe 档还按 balanced 的结论拒」—— 这是实测到的真缺陷（Phase 3 集成测试 P3-2/P3-8）。
+   * 「observe 档还按 balanced 的结论拒」—— 这是实测到的真缺陷（集成测试实测）。
    * 因此缓存里必须带档位标记，档位变了就作废重算，绝不拿旧档位的结论拦新档位的调用。
    */
   function rememberPending(exec, reason) {
@@ -541,12 +563,14 @@ export function installGuardianGuard(ctx, options = {}) {
     if (downstream?.kind === 'ask' && decision.kind === 'allow') return downstream;
     if (decision.kind === 'ask' && approvalAdapter && typeof approvalAdapter.request === 'function') {
       try {
-        const result = await approvalAdapter.request(approvalInput(exec, verdict));
+        const card = askCardOf(verdict, options);
+        const result = await approvalAdapter.request(approvalInput(exec, verdict, card));
         if (result?.kind === 'allowed-once') {
           approvedPending.add(exec);
           decision = { kind: 'allow' };
         } else {
-          decision = { kind: 'deny', reason: `${GUARD_TAG} 已拒绝（确认未获准）：${result?.reason ?? result?.kind ?? 'unavailable'}` };
+          const denied = `${GUARD_TAG} 已拒绝（确认未获准）：${result?.reason ?? result?.kind ?? 'unavailable'}`;
+          decision = { kind: 'deny', reason: result?.policy === 'never' && card !== null ? `${denied}\n\n${card.zh}` : denied };
         }
       } catch (error) {
         decision = { kind: 'deny', reason: `${GUARD_TAG} 已拒绝（确认异常）：${clip(error?.message ?? error)}` };

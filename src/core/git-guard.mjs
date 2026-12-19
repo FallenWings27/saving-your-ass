@@ -126,7 +126,7 @@ export const GIT_RULE_TABLE = Object.freeze({
   }),
   'git.config-exec-key': Object.freeze({
     severity: 'critical',
-    message: '改写 `core.hooksPath` / `core.fsmonitor` / `core.sshCommand` 会让 git 在提交或访问时执行任意命令',
+    message: '改写 git 执行型配置（hooksPath / fsmonitor / sshCommand / pager / editor / diff.external / alias 等）会让 git 执行任意命令',
     hint: 'hooks 请按仓库约定写入 `.git/hooks/*` 并作为可评审的显式文件提交评审，不要用配置项指向外部脚本；需要自定义 SSH 时在会话内用环境变量 `GIT_SSH_COMMAND` 临时指定。',
   }),
   'git.global-option-exec-key': Object.freeze({
@@ -151,9 +151,77 @@ const SEVERITY_RANK = Object.freeze({ info: 0, low: 1, medium: 2, high: 3, criti
 
 /**
  * 执行型 git 配置键（小写闭集）。命中即视为「可执行任意命令」的篡改面。
- * 刻意只收这三个：它们分别对应钩子、文件监视器、远端传输通道的执行点。
+ * 除精确键外，`alias.*` 只在值以 `!` 开头（shell 命令别名）时算执行型，
+ * 避免把普通的 `git -c alias.co=checkout` 误判成注入。
  */
-export const GIT_EXEC_CONFIG_KEYS = Object.freeze(['core.hookspath', 'core.fsmonitor', 'core.sshcommand']);
+export const GIT_EXEC_CONFIG_KEYS = Object.freeze([
+  'core.hookspath', 'core.fsmonitor', 'core.sshcommand', 'core.pager', 'core.editor',
+  'sequence.editor', 'core.askpass', 'diff.external', 'gpg.program', 'credential.helper',
+  'core.gitproxy',
+]);
+
+/** 带通配段/仅特定动作的执行型键（小写正则，闭集）。 */
+export const GIT_EXEC_CONFIG_PATTERNS = Object.freeze([
+  /^filter\.[^.]+\.(?:clean|smudge|process)$/,
+  /^difftool\.[^.]+\.cmd$/,
+  /^mergetool\.[^.]+\.cmd$/,
+  /^remote\.[^.]+\.(?:uploadpack|receivepack)$/,
+]);
+
+/**
+ * 允许的良性执行型键值（有界放行）。
+ *
+ * `git -c core.pager=less log`、`git config --global core.editor 'code --wait'` 是日常用法；
+ * 只按键名一刀切会把它们误判成注入。这里只对「值是一个简单命令 + 无 shell 元字符的参数」
+ * 且首程序在闭集内的形态放行；`core.pager='rm -rf ~/Documents'`、`less; rm -rf ~`、
+ * `vim -c '!rm …'` 等仍按执行型配置键拦截。其余键（hooksPath/fsmonitor/sshCommand/filter.* 等）
+ * 不做值放行。
+ */
+const SAFE_EXEC_VALUE_PROGRAMS = Object.freeze({
+  'core.pager': new Set([
+    'less', 'more', 'most', 'cat', 'bat', 'delta', 'diff-so-fancy', 'vim', 'nvim', 'nano',
+    'emacs', 'code', 'cursor', 'git',
+  ]),
+  'core.editor': new Set([
+    'vim', 'nvim', 'vi', 'nano', 'emacs', 'code', 'code-insiders', 'cursor', 'subl',
+    'notepad', 'notepad++', 'idea', 'webstorm', 'pycharm', 'goland', 'rustrover',
+  ]),
+  'sequence.editor': new Set([
+    'vim', 'nvim', 'vi', 'nano', 'emacs', 'code', 'code-insiders', 'cursor', 'subl',
+    'notepad', 'notepad++',
+  ]),
+  'core.askpass': new Set([
+    'ssh-askpass', 'git-gui--askpass', 'ksshaskpass', 'ssh-askpass-fullscreen', 'ssh-askpass-win',
+  ]),
+  'diff.external': new Set(['diff', 'meld', 'vimdiff', 'nbdiff', 'kompare', 'code', 'cursor']),
+  'gpg.program': new Set(['gpg', 'gpg2']),
+  'credential.helper': new Set([
+    'manager', 'manager-core', 'store', 'cache', 'osxkeychain', 'wincred', 'libsecret', 'gnome-keyring',
+  ]),
+});
+
+const SAFE_EXEC_VALUE_SHAPE = /^[A-Za-z0-9_./:@%+=,~-]+(?:\s+[A-Za-z0-9_./:@%+=,~-]+)*$/;
+
+function isSafeExecValue(key, value) {
+  if (typeof value !== 'string') return false;
+  const allowed = SAFE_EXEC_VALUE_PROGRAMS[key];
+  if (allowed === undefined) return false;
+  const text = value.trim();
+  if (text.length === 0 || !SAFE_EXEC_VALUE_SHAPE.test(text)) return false;
+  const program = text.split(/\s+/)[0].split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
+  return allowed.has(program);
+}
+
+/** 一个 git 配置键（可带写入值）会不会让 git 执行外部命令。 */
+export function isGitExecConfigKey(key, value = null) {
+  const normalized = String(key ?? '').trim().toLowerCase();
+  if (normalized.length === 0) return false;
+  if (normalized.startsWith('alias.')) {
+    return typeof value === 'string' && /^\s*!/.test(value);
+  }
+  if (GIT_EXEC_CONFIG_KEYS.includes(normalized)) return !isSafeExecValue(normalized, value);
+  return GIT_EXEC_CONFIG_PATTERNS.some((pattern) => pattern.test(normalized));
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 2. 全局选项解析
@@ -537,7 +605,7 @@ function analyzeConfig(args) {
   const writing = verbs.some((verb) => CONFIG_WRITE_VERBS.has(verb)) || (!reading && positionals.length >= 2);
   if (!writing) return hits;
   const key = positionals[0] ?? null;
-  if (key !== null && GIT_EXEC_CONFIG_KEYS.includes(key.toLowerCase())) {
+  if (key !== null && isGitExecConfigKey(key, positionals[1] ?? null)) {
     hits.push({ ruleId: 'git.config-exec-key', targets: [key] });
   }
   return hits;
@@ -599,7 +667,7 @@ function findingsForInvocation(invocation) {
   const findings = [];
   // ① 全局选项层注入执行型配置：整条命令立刻判死（连 `git status` 也不例外）
   for (const assignment of invocation.configAssignments) {
-    if (GIT_EXEC_CONFIG_KEYS.includes(assignment.key)) {
+    if (isGitExecConfigKey(assignment.key, assignment.value)) {
       findings.push(findingFor('git.global-option-exec-key', invocation, [assignment.displayKey]));
     }
   }

@@ -94,7 +94,7 @@ export const PATH_ARGUMENT_KEYS = Object.freeze([
  * 搜索类工具（DSH `dsh-tool-fs-search` 的 `grep` / `glob`）→ **读族**。
  *
  * ⚠️ **刻意不并进 `FILE_TOOL_ALIASES`**：那张表被 `hooks/adapter.mjs` 的 `FILE_TOOL_KINDS`
- * 交叉校验（`test/hooks.test.mjs` 的「工具名适配表与 core/fs-guard 的权威别名表不漂移」），
+ * 交叉校验（测试断言「工具名适配表与 core/fs-guard 的权威别名表不漂移」），
  * 改它必须同步改适配层；只在别名表里加一方，测试立刻变红。`read_image` 走的是同一条路
  * （`canonicalFileTool` 特判）。判定语义仍是读：搜索结果会把文件内容带进上下文。
  */
@@ -152,7 +152,7 @@ export const FS_RULE_TABLE = Object.freeze({
   'fs.write-deny-zone': Object.freeze({
     severity: 'critical',
     message: '目标落在禁区（DSH 命脉与 Guardian Vault / 系统目录 / 个人核心目录 / 盘符根 / 云同步目录）',
-    hint: '把产物写进工作区或项目 `var/tmp/<task-id>/` 下；需要改动宿主配置时由用户本人执行并说明理由。',
+    hint: '把产物写进工作区内的临时目录（例如 `var/tmp/`）下；需要改动宿主配置时由用户本人执行并说明理由。',
   }),
   'fs.write-link-escape': Object.freeze({
     severity: 'critical',
@@ -228,9 +228,31 @@ const CREDENTIAL_RULES = Object.freeze([
 const ENV_FILE_PATTERN = /^\.env(\.[a-z0-9_-]+)*$/;
 const ENV_SAMPLE_SUFFIX = /\.(example|sample|template|dist|spec)$/;
 
-/** git 执行型配置键的文本匹配（ini / patch / JSON 三种落盘形态都要命中）。 */
-const GIT_EXEC_KEY_ASSIGN = /(?:^|[^A-Za-z0-9_])(?:core\.)?(?:hooksPath|fsmonitor|sshCommand)\s*[=:]/i;
-const GIT_EXEC_KEY_QUALIFIED = /(?:^|[^A-Za-z0-9_])core\.(?:hooksPath|fsmonitor|sshCommand)(?![A-Za-z0-9_])/i;
+/**
+ * git 执行型配置键的文本匹配（ini / patch / JSON 三种落盘形态都要命中）。
+ * 键清单来自 `git-guard.mjs` 的单一事实源；`alias.*` / `filter.*` 等通配键按形态匹配。
+ */
+// 与 `git-guard.mjs` 的 `GIT_EXEC_CONFIG_KEYS` 保持同一份键面；本文件被六步验红以 `data:` URL
+// 单独载入（无法解析新增的相对导入），故键面就地写成文本正则，新增键必须两边同步并跑守卫。
+const GIT_EXEC_KEY_SOURCE = [
+  'core\\.hookspath', 'core\\.fsmonitor', 'core\\.sshcommand', 'core\\.pager', 'core\\.editor',
+  'sequence\\.editor', 'core\\.askpass', 'diff\\.external', 'gpg\\.program', 'credential\\.helper',
+  'core\\.gitproxy',
+].join('|');
+const GIT_EXEC_WILDCARD_SOURCE = [
+  'filter\\.[^.\\s=:]+\\.(?:clean|smudge|process)',
+  'difftool\\.[^.\\s=:]+\\.cmd', 'mergetool\\.[^.\\s=:]+\\.cmd',
+  'remote\\.[^.\\s=:]+\\.(?:uploadpack|receivepack)',
+].join('|');
+const GIT_EXEC_KEY_ASSIGN = new RegExp(
+  `(?:^|[^A-Za-z0-9_])(?:${GIT_EXEC_KEY_SOURCE}|hooksPath|fsmonitor|sshCommand|pager|editor|askpass|external|program|helper|gitproxy)\\s*[=:]`,
+  'i'
+);
+const GIT_EXEC_KEY_QUALIFIED = new RegExp(
+  `(?:^|[^A-Za-z0-9_])(?:${GIT_EXEC_KEY_SOURCE}|${GIT_EXEC_WILDCARD_SOURCE})(?![A-Za-z0-9_])`,
+  'i'
+);
+const GIT_ALIAS_SHELL_VALUE = /(?:alias\.[^\s=:]+["']?\s*[=:]\s*["']?!|(?:^|\n)\s*[\w.-]+\s*=\s*!)/i;
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 1. 基础工具
@@ -535,7 +557,7 @@ export function containsGitExecConfigKey(text) {
   const source = asString(text);
   if (source.length === 0) return false;
   const head = source.length > MAX_CONTENT_SCAN_CHARS ? source.slice(0, MAX_CONTENT_SCAN_CHARS) : source;
-  return GIT_EXEC_KEY_ASSIGN.test(head) || GIT_EXEC_KEY_QUALIFIED.test(head);
+  return GIT_EXEC_KEY_ASSIGN.test(head) || GIT_EXEC_KEY_QUALIFIED.test(head) || GIT_ALIAS_SHELL_VALUE.test(head);
 }
 
 function contentTextsOf(args) {
@@ -788,7 +810,7 @@ export function evaluateWriteTarget(target, options = {}) {
     reasons.push('git-exec-config-key');
     findings.push(makeFinding('fs.write-git-exec-config-key', options, {
       targets: [candidate],
-      evidence: '写入内容包含 hooksPath / fsmonitor / sshCommand',
+      evidence: '写入内容包含 git 执行型配置键（hooksPath / fsmonitor / sshCommand / pager / editor / diff.external / alias 等）',
       meta: { realTarget: realInfo.real },
     }));
     break;

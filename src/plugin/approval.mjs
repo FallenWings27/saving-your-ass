@@ -5,7 +5,7 @@ export const APPROVAL_TIMEOUT_MS = 30_000;
 /**
  * 宿主「完全权限 / 免确认」（approval policy = never）下的一次性确认白话拒信。
  *
- * 语义（task-12）：SYA 的安全拒绝不是自家乱拦，而是宿主把确认通道关掉了——
+ * 语义：SYA 的安全拒绝不是自家乱拦，而是宿主把确认通道关掉了——
  * 需人工确认的危险操作在这里拿不到「问一次」的机会，只能 fail-closed 拒掉。
  * 文案必须同时给出两条可落地改道，绝不只给一个错误码：
  *   ① 删除类 → guardian_safe_delete 把目标移进保险箱（可 guardian_restore 还原）；
@@ -128,12 +128,12 @@ function targetBinding(verdict) {
 /**
  * 闭包绑定：指纹里「本次同意绑定的实际执行内容」的**显式判别式**（§3.6 第 174–175/177 行）。
  *
- * - `executionClosure` 存在（命令/脚本闭包，c0 的 ExecutionClosure 契约）→
- *   `{ kind: 'script', complete, overBudget, members }`，与 A3 之前的字段口径逐项等价，
+ * - `executionClosure` 存在（命令/脚本闭包，ExecutionClosure 契约）→
+ *   `{ kind: 'script', complete, overBudget, members }`，与此前的字段口径逐项等价，
  *   有闭包时的行为**一字不改**；
  * - **无闭包**（原生 read/write/edit 的越区 ask：没有脚本要读，天然没有 ExecutionClosure）→
- *   `{ kind: 'none', targets }`。A3 之前这里返回 null，等于「文件类 ask 无处绑定 ⇒ 永远不可确认」
- *   （真机 3183 实测：`write`/`edit` 越区永远 `not-eligible`）。现在给「无闭包」一个显式描述
+ *   `{ kind: 'none', targets }`。此前这里返回 null，等于「文件类 ask 无处绑定 ⇒ 永远不可确认」
+ *   （真机实测：`write`/`edit` 越区永远 `not-eligible`）。现在给「无闭包」一个显式描述
  *   并**纳入指纹**，同时显式绑 core 已解析的目标路径；内容摘要仍由 `args`（写/改正文都在实参里）
  *   与 `evidenceHash` 覆盖，绑定强度不降低；
  * - 闭包存在但成员表不可解析 → null（fail-closed：形状不对就不可绑）。
@@ -218,7 +218,7 @@ function eligible({ exec, verdict, context, interactiveAsk, service }) {
 }
 
 /**
- * 宿主 approval policy=never 的判定（task-12）。
+ * 宿主 approval policy=never 的判定。
  *
  * 只认「显式策略证据」，不拿一次 `rejected`/`unavailable` 反推——用户手动点拒绝、
  * 超时、无 answerer 都会返回同样的字符串，误标成「宿主关了确认」就是误导下一位执行者。
@@ -285,7 +285,7 @@ export function createApprovalAdapter(options = {}) {
       try { current = state(); } catch { return { kind: 'unavailable', reason: 'service-unavailable' }; }
       const agent = exec?.agent ?? context.agent;
       // 宿主「完全权限 / 免确认」：问一次的机会已被宿主关掉。绝不发徒劳的 approval.request，
-      // 直接带白话拒信 fail-closed；guard.mjs 会把本 reason 原样透传给用户（task-12）。
+      // 直接带白话拒信 fail-closed；guard.mjs 会把本 reason 原样透传给用户。
       if (neverPolicyOf(context, current.service, agent)) {
         return { kind: 'unavailable', reason: NEVER_POLICY_REASON, policy: 'never' };
       }

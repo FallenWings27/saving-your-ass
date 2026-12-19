@@ -5,6 +5,72 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [1.1.0] - 2026-12-19
+
+### Added
+
+- **Static shell checks focused on accidental damage.** Literal destructive
+  commands (recursive deletes, disk/format/registry damage, destructive git)
+  and static write primitives (`truncate`, `tee`, `sed -i`, `cp /dev/null`)
+  aimed at protected targets are checked. Git execution config keys
+  (`alias.*` with a shell value, `core.pager`, `diff.external`,
+  `core.hooksPath`, and related keys) and credential paths split across quoted
+  fragments are also covered. The scan does not try to defeat deliberate
+  obfuscation.
+- **`terminal_send` is now a handled shell surface.** Its text is evaluated as
+  the POSIX shell, PowerShell, and cmd families and uses the strictest verdict.
+  Unknown third-party and MCP tools remain `handled: false` by design; they
+  are not claimed as covered.
+- **Vault maintenance is wired to plugin lifecycle events.** `pruneVault` runs
+  on startup, when retention / size-cap / allowed-root / protected-root settings change,
+  and after successful safe-delete calls; the
+  Fetch route preserves the vault getter.
+
+### Changed
+
+- **Trust assumption stated explicitly.** README and SECURITY now say up
+  front that the plugin assumes a trusted host (you control DSH, the installed
+  plugins, the guard's files and configuration, and the machine) and an agent
+  that is honest but fallible. Bypasses that depend on deliberate obfuscation
+  or evasion are outside the threat model and are not treated as
+  vulnerabilities.
+- **Windows only (`os: ["win32"]`).** If you were running 1.0.0 on Linux or
+  macOS, stay on 1.0.0: 1.1.0 will not install there. Policy construction rejects non-Windows platforms, the
+  POSIX platform branches are removed, and `package.json` declares
+  `os: ["win32"]`. Linux is not a supported target today (ordinary Linux users
+  and the community can handle their own setups; support can be added later if
+  needed); macOS is explicitly out of scope because no macOS device is
+  available for verification. The process guard's POSIX `ps` fallback is also
+  removed: on non-Windows platforms it reports an unreadable process table and
+  stays fail-closed.
+- **Approval reasons are bilingual and never-mode refusals carry a
+  plain-language card.** The guard's `displayReason` is provided in English
+  and Simplified Chinese, and refusal reasons in `never` mode append the
+  plain-language explanation.
+- **Obfuscation-focused defenses removed.** Command-name deobfuscation
+  (variable concatenation, wildcard or ANSI-C escaped names, unknown variables
+  in command position), dynamic `eval`, nested bodies in `find -exec` /
+  `xargs` / `awk` / `ruby` / `perl` / `php -e`, unresolved dynamic redirect
+  targets, and `terminal_send` primary-family inference are no longer part of
+  the scan. They target a deliberately adversarial agent that the plugin does
+  not claim to defend against: an untrusted host or agent can modify the guard
+  or use tools outside its surface. The guard remains a layer against
+  accidental destructive operations by an honest but fallible agent. Git
+  executor config values keep the bounded safe-program allowlist; unsafe
+  values, `core.hooksPath`/`core.fsmonitor`/`core.sshCommand`/`filter.*`
+  remain denied.
+
+### Compatibility and verification
+
+- Full suite: **62 test files / 1,417 cases** on Windows with Node.js
+  `v24.24.0` — against a DSH `0.3.0-rc.3` runtime **1,417 passes, 0 failures,
+  0 skips**; bare run without a DSH runtime **1,414 passes, 0 failures,
+  3 explicit skips** (environment-dependent cases).
+- The 0.1.0 upgrade/rollback rehearsal and the real host approval UI were not
+  re-run for this release.
+
 ## [1.0.0] - 2026-12-17
 
 ### Added
@@ -87,7 +153,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   If `stat` succeeds, is unavailable, or fails for any other reason, the verdict
   stays closed. Bare names, background/subshell forms, command chains,
   write-related forms and unmappable MSYS paths remain denied.
-- **Protected test cleanup helper.** `test/fs-cleanup.mjs` refuses to delete a
+- **Protected test cleanup helper.** The suite's cleanup helper refuses to delete a
   real home directory, `DSH_HOME`, the cwd, a drive root, an ancestor or a
   symlink target, and only removes directories it registered itself.
 - **Unified local module specifiers.** Relative paths and local `file:` URLs
@@ -97,8 +163,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compatibility alias pointing at the same entry, so existing hook configs keep
   working; new installs should use `saving-your-ass-hook`, which is also what
   `--print-config` now prints by default. The npm package name is unchanged.
-- Case study `docs/CASE-STUDIES.md` (C-001): a test cleanup helper wiped a real
-  host home directory after the run was switched to `node -e "import(...)"`.
+- Background for the closure change: a test cleanup helper loaded through a
+  static `import` once wiped a real host home directory after the run was
+  switched to `node -e "import(...)"`, because the helper was never scanned.
 
 ### Changed
 
@@ -185,7 +252,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the rule were reworded, with a new negative control proving the rule fires.
 - Phase 5 — clean release packaging: the `package.json` `files` whitelist now
   admits all public assets while excluding every internal `DIRECTORY.md` via
-  `!**/DIRECTORY.md`, enforced end to end by `test/oss-release-audit.test.mjs`
+  `!**/DIRECTORY.md`, enforced end to end by the release audit test
   (no `DIRECTORY.md` may enter the tarball).
 - Phase 5 — single-source vault defaults: `src/plugin/config-store.mjs` derives
   `vaultRetentionDays` (`7`) and `vaultMaxSizeGb` (`5`) from
@@ -269,9 +336,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     view backed by a private `Set`, enforces credential-word and size-cap
     guards at load time, and re-verifies the cap on every `isSecretEnvName`
     call.
-  - The open-source release audit (`test/oss-release-audit.test.mjs`) now also
+  - The open-source release audit test now also
     rejects bare internal sandbox code names (not only the prefixed form) in
-    the published file set and the `test/` directory, with negative controls
+    the published file set and the test suite, with negative controls
     proving the tightened rule fires.
   - The settings panel now uses a transparent canvas that syncs the official
     DSH `--dsw-alias-*` skin tokens (with independent fallback variables for
@@ -314,8 +381,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     evaluated command's `cwd` / `workspaceRoot` (and explicit `fsApi`) into
     `package.json` / workspace manifest expansion so `npm test` and `npm run`
     always inspect the target workspace instead of the host process cwd.
-  - `package.json` / `test/run-all.mjs`: `npm test` now runs `node test/run-all.mjs`
-    to enumerate `test/*.test.mjs` via `node:test` `run()` instead of relying on
+  - `package.json`: `npm test` now runs a Node test runner script
+    that enumerates the test files via `node:test` `run()` instead of relying on
     shell glob expansion, fixing Windows Node 20 shells (`cmd` / PowerShell) as
     well as Linux while staying isolated from `var/`.
 - Live bilingual language switching in `src/plugin/client.js`: the locale
@@ -338,8 +405,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still rejected. Registry (`HKLM:` / `HKCU:` / `Registry::`), certificate and
   filesystem providers, wildcard/dynamic clears, genuine NTFS alternate data
   streams, and the bash/cmd language families stay hard-denied.
-- Phase 4D false-positive cleanup and red-team hardening: six production
-  over-correction fixes (each closed with a replay/red-team round), plus the
+- Phase 4D false-positive cleanup and adversarial-review hardening: six production
+  over-correction fixes (each closed with a replay/review round), plus the
   release-audit fixtures. Every safety red line stayed fail-closed — the red-line
   replay set stays 14/14 denied with zero regressions, and the over-correction
   set went from 6/16 to 15/16 allowed (the one remaining case is a synthetic
@@ -370,8 +437,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     key covers the whole body (removing the 64-character truncation), JS regular
     expression literals are masked from expression position only, and inline
     body extraction is gated on `SHELL_LANGS`.
-  - `test/oss-release-audit.test.mjs` fixtures use synthetic private
-    addresses only (the release audit also scans `test/`), and the parity
+  - Release audit test fixtures use synthetic private
+    addresses only (the release audit also scans the test suite), and the parity
     corpus grew to 115 entries with `KNOWN_GAP_COUNT=0`.
 
 ## [0.1.0-alpha.0]

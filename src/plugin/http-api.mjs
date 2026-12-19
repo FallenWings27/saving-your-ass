@@ -1,4 +1,4 @@
-// src/plugin/http-api.mjs — Phase 3 DSH WebServer HTTP API 桥（零第三方运行依赖）。
+// src/plugin/http-api.mjs — DSH WebServer HTTP API 桥（零第三方运行依赖）。
 //
 // 职责边界（本文件只做三件事）：
 //   1. 把 `@deepseek-ai/dsh-host-webserver` 的 `WebRoute` 契约翻译成**一条 `prefix` 路由**
@@ -1090,7 +1090,8 @@ export function registerGuardianFetchRoutes(connection, deps = {}) {
     throw new TypeError(`${TAG} registerGuardianFetchRoutes(connection, deps) 需要带 fetch.register() 的 connection 服务`);
   }
   const resolved = normalizeDeps(deps);
-  const bridgedDeps = { ...resolved, connection: { requestRejection: () => undefined } };
+  // 不能展开 resolved：那会在装配时把 vault 等 getter 拍成快照，热重载后的门面不会生效。
+  const bridgedDeps = Object.assign(Object.create(resolved), { connection: { requestRejection: () => undefined } });
   const fetchAdapter = (request) => new Promise((resolveResponse) => {
     const url = new URL(request.url);
     const headers = {};

@@ -25,6 +25,7 @@ import {
   normalizePathSeparators,
   normalizeUnicode,
   scanCallSites,
+  unquoteToken,
 } from './common.mjs';
 
 import { shellWordsOf, splitStatements } from './shell-split.mjs';
@@ -371,6 +372,23 @@ export function cloudSyncPathsIn(text) {
     if (match === null || seen.has(segment)) continue;
     seen.add(segment);
     out.push({ segment, raw: pathTokenAround(source, match.index, match[0].length).trim() });
+  }
+  return out;
+}
+
+/** 引号/转义拆分后的凭据路径（`cat r/.ss'h/id_'rsa`）：按 shell 分词 + `unquoteToken` 拼回整词再判。 */
+function splitQuotedCredentialPaths(unitText, lang) {
+  const shellLang = lang === 'powershell' || lang === 'cmd' ? lang : 'posix';
+  const out = [];
+  for (const statement of splitStatements(unitText, shellLang)) {
+    for (const word of shellWordsOf(statement.text, shellLang)) {
+      if (!/['"\\]/.test(word.text)) continue;
+      const unquoted = unquoteToken(word.text, shellLang);
+      if (unquoted.dynamic) continue;
+      const credential = classifyCredentialFile(unquoted.text);
+      if (credential === null) continue;
+      out.push({ id: credential.id, what: credential.what, severity: credential.severity, raw: word.text, index: word.start });
+    }
   }
   return out;
 }
@@ -939,6 +957,11 @@ export function scanCredentialRecords(text, options = {}) {
   for (const unit of commandUnitsOf(source)) {
     const unitText = unit.text;
     const credentials = credentialPathsIn(unitText);
+    for (const extra of splitQuotedCredentialPaths(unitText, lang)) {
+      if (credentials.some((item) => item.id === extra.id)) continue;
+      credentials.push(extra);
+    }
+    credentials.sort((a, b) => a.index - b.index);
     const clouds = cloudSyncPathsIn(unitText);
     const envRefs = secretEnvRefsIn(unitText, lang);
     const egress = egressOf(unitText, lang);

@@ -1,9 +1,9 @@
 // src/core/confirmable.mjs — 「这条 ask 能不能交给 DSH 原生一次性确认」的唯一事实源（零第三方、零依赖）。
 //
-// 正本口径：`Saving-Your-Ass-1.0-HostSafe-Port-Plan.md` §3.6（第 158–160 行，先读原文再改本表）：
+// 设计约束：
 //   · `confirmable` / `blockers` 的**单一事实源在 core 的候选产生处**（`evaluate.mjs` 的 `raise()`）；
 //     消费端 `src/plugin/approval.mjs` 只认 `verdict.confirmable === true`，**不允许再维护第二份
-//     reason 白名单**（那正是 A3 之前 P0 的形态：core 一个都不产，插件逐个 reason 猜资格）。
+//     reason 白名单**（否则会退化成 core 不产、插件逐个 reason 猜资格）。
 //   · 1.0 **只给事实完整的越界文件/路径操作**显式 `confirmable=true`；
 //   · 静态预算、custom analyzer 及其异常、git-guard 异常、动态目标、解析异常**全部 false**，
 //     由插件 deny、**不弹卡**；
@@ -11,7 +11,7 @@
 //     （`unclassified-ask-reason`），fail-closed。
 //
 // 本模块与 `evaluate.mjs` 是单向依赖（evaluate → confirmable），不 import 任何模块，避免循环导入。
-// 表键是 `EVALUATE_REASONS` 的**字符串值**（不是符号名）；`test/confirmable-core-approval.test.mjs`
+// 表键是 `EVALUATE_REASONS` 的**字符串值**（不是符号名）；配套测试
 // 会 ①逐条断言键与 `EVALUATE_REASONS` 同源、②静态扫源码里每一个 `raise(acc, 'ask', …)` 点，
 // 确认没有漏登记的 reason、③注入违规（表里加/删一条）必红。
 
@@ -53,7 +53,7 @@ export const ASK_CONFIRMABILITY = Object.freeze({
   'git-confirm': Object.freeze({
     confirmable: false,
     blockers: Object.freeze([ASK_BLOCKERS.GIT_GUARD_CONFIRM]),
-    why: 'A3 判据：force-with-lease 等 git 改写远端历史/工作区的动作，影响范围不在本地静态事实里（远端状态、他人分支），不交给一次性确认',
+    why: '判据：force-with-lease 等 git 改写远端历史/工作区的动作，影响范围不在本地静态事实里（远端状态、他人分支），不交给一次性确认',
   }),
   'fs-guard-confirm': Object.freeze({
     confirmable: false,

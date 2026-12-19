@@ -749,7 +749,7 @@ export function hasStaticScannedInlineCode(statement, lang) {
 /**
  * 去掉配置型带值旗标及其取值后的**位置视图**，供 `subIndex` / `inlineIndex` / `scriptIndex` 共用。
  *
- * 三纪律（P1-1/P1-2）：① 单遍前向，视图元素仍是原 `args` 的对象（raw/value/lower/isFlag 不变）；
+ * 三纪律：① 单遍前向，视图元素仍是原 `args` 的对象（raw/value/lower/isFlag 不变）；
  * ② 只有「下一 token 存在且**不是** flag」才连同取值一起跳过——`python -X -c "…"` 里 `-c` 是 flag，
  *    绝不能被 `-X` 吞掉；③ `--` 之后停止按旗标解析，剩余 token 原样保留。
  * 预加载/内联执行旗标（-r/--require/-e/-c 等）不在 `spec.valueFlags` 里，永远不会被这里跳过。
@@ -823,7 +823,7 @@ export function effectiveInterpreterArgs(args, spec) {
     }
     if (flags.some((flag) => matchesValueFlag(flag, arg))) {
       const next = args[index + 1];
-      // 仅当紧邻 token 是非 flag 的取值时才一起跳过；否则只吃旗标本身（P1-2）。
+      // 仅当紧邻 token 是非 flag 的取值时才一起跳过；否则只吃旗标本身。
       if (next !== undefined && next.isFlag !== true) index += 1;
       continue;
     }
@@ -853,7 +853,10 @@ function interpreterFindings(statement, lang) {
   // cmd 族：`/c` / `/k`（含 MSYS `//c` / `//k`、`^` 转义、同 token `/C"…"`）之后**全部实参**都是内联正文。
   // 独立成支的原因：POSIX 侧的 inline flag 后面只取**一个** token 作为代码体，而 cmd 的正文是
   // 「剩余命令行」——`cmd //c format D: /q /y` 的正文是四个 token，漏掉后三个就把磁盘红线藏没了。
-  if (spec.restAsBody === true && lang === 'cmd') {
+  // PowerShell 行里的 `cmd /c rmdir /s /q …` 同样按整段正文处理（`terminal_send` 跨族扫描、
+  // `$x = 1; cmd /c …` 混合攻击靠这一支）；POSIX 侧保持既有行为，不在此处改变 bash 工具对
+  // `cmd //c mklink` 的既有判定（由 evaluate-overcorrection 回归锁定）。
+  if (spec.restAsBody === true && (lang === 'cmd' || lang === 'powershell')) {
     // `argsOf` 只对以 `-` / `/` 开头的 token 去混淆；`^/c` 以 `^` 开头必须在这里显式再解一次。
     const norm = args.map((arg) => deobfuscateCommandToken(arg.value, 'cmd').toLowerCase());
     let inlineIndex = norm.findIndex((value) => spec.inline.includes(value));

@@ -281,31 +281,21 @@ function normalizeRows(rows) {
 }
 
 /**
- * 读系统进程表。Windows 走 PowerShell CIM，POSIX 走 ps；读不到返回 null。
- * 只使用通用系统命令名，不引用任何安装目录或用户名。
+ * 读系统进程表。仅支持 Windows：走 PowerShell CIM；非 win32 平台直接返回 null（fail-closed），
+ * 不再提供 POSIX `ps` 分支。只使用通用系统命令名，不引用任何安装目录或用户名。
  * @returns {{pid:number,ppid:number,name:string,commandLine:string}[]|null}
  */
 export function defaultListProcesses(platform = process.platform) {
+  if (platform !== 'win32') return null;
   try {
-    if (platform === 'win32') {
-      const script = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; '
-        + 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress';
-      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-        encoding: 'utf8', windowsHide: true, timeout: 8000, maxBuffer: 64 * 1024 * 1024,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      });
-      const parsed = JSON.parse(out);
-      return normalizeRows(Array.isArray(parsed) ? parsed : [parsed]);
-    }
-    const out = execFileSync('ps', ['-Ao', 'pid=,ppid=,comm=,args='], {
-      encoding: 'utf8', timeout: 8000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
+    const script = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; '
+      + 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress';
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      encoding: 'utf8', windowsHide: true, timeout: 8000, maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
     });
-    const rows = [];
-    for (const line of out.split('\n')) {
-      const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s*(.*)$/.exec(line);
-      if (match !== null) rows.push({ pid: Number(match[1]), ppid: Number(match[2]), name: match[3], commandLine: match[4] });
-    }
-    return normalizeRows(rows);
+    const parsed = JSON.parse(out);
+    return normalizeRows(Array.isArray(parsed) ? parsed : [parsed]);
   } catch {
     return null;
   }

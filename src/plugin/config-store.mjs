@@ -1,4 +1,4 @@
-// src/plugin/config-store.mjs — Phase 3 配置原子持久化与审计流读取（零第三方运行依赖）。
+// src/plugin/config-store.mjs — 配置原子持久化与审计流读取（零第三方运行依赖）。
 //
 // 职责边界（本文件只做三件事）：
 //   1. `guardian-config.json` 的**唯一读写入口**：字段校验 → 原子落盘 → onChange 热重载回调；

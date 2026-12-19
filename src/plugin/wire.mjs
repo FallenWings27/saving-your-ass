@@ -1,4 +1,4 @@
-// src/plugin/wire.mjs — Phase 1 运行时装配（零第三方运行依赖）。
+// src/plugin/wire.mjs — 运行时装配（零第三方运行依赖）。
 //
 // 职责边界：
 //   - 本文件是「配置 → 实例 → DSH 接缝」的唯一装配处：policy / processGuard / vault /
@@ -18,7 +18,7 @@ import { createPolicy } from '../core/policy.mjs';
 import { createProcessGuard } from '../core/process-guard.mjs';
 import { createEvaluator, EVALUATE_MODES } from '../core/evaluate.mjs';
 import { redactObject } from '../core/redact.mjs';
-import { createVault } from '../vault/index.mjs';
+import { createVault, pruneVault } from '../vault/index.mjs';
 import { buildImpactCard, formatImpactCardText, humanizeAuditEvent } from '../humanizer/index.mjs';
 import { createConfigStore, GUARDIAN_CONFIG_DEFAULTS } from './config-store.mjs';
 import { registerGuardianFetchRoutes, registerGuardianHttpRoutes } from './http-api.mjs';
@@ -190,17 +190,25 @@ export function createGuardian(config = {}, options = {}) {
    * 保险箱门面工厂：留存天数 / 容量上限 / 受保护根都来自当前生效配置。
    * store.mjs 的并发锁是模块级 Map（按路径），重建门面不会丢在途锁，见 src/vault/store.mjs。
    */
-  const buildVault = (nextPolicy, nextRetentionDays, nextMaxSizeGb, nextProtected) => createVault({
-    vaultRoot: input.vaultRoot,
-    policy: nextPolicy,
-    workspaceRoot: input.cwd,
-    dshHome: input.dshHome,
-    protectedRoots: [...asList(nextProtected), ...asList(opt.protectedRoots)],
-    retentionDays: nextRetentionDays,
-    maxSizeBytes: nextMaxSizeGb * (1024 ** 3),
-    fsOps: fsApi,
-    now,
-  });
+  const buildVault = (nextPolicy, nextRetentionDays, nextMaxSizeGb, nextProtected) => {
+    const vault = createVault({
+      vaultRoot: input.vaultRoot,
+      policy: nextPolicy,
+      workspaceRoot: input.cwd,
+      dshHome: input.dshHome,
+      protectedRoots: [...asList(nextProtected), ...asList(opt.protectedRoots)],
+      retentionDays: nextRetentionDays,
+      maxSizeBytes: nextMaxSizeGb * (1024 ** 3),
+      fsOps: fsApi,
+      now,
+    });
+    try {
+      pruneVault(vault);
+    } catch (error) {
+      try { logger?.warn?.('[dsh-guardian] 保险箱自动清理失败（不影响使用）：', error); } catch { /* 静默 */ }
+    }
+    return vault;
+  };
 
   const injectedEvaluator = typeof opt.evaluator?.evaluateToolCall === 'function' ? opt.evaluator : null;
   // 受信任工作区脚本白名单同 sandboxPorts/sandboxProfiles 边界：仅程序化入口 / 插件配置显式传入，
@@ -425,7 +433,10 @@ export function applyGuardian(ctx, config = {}, options = {}) {
     ...(typeof runtime.getMode === 'function' ? { getMode: runtime.getMode } : {}),
     ...(typeof runtime.getEvaluator === 'function' ? { getEvaluator: runtime.getEvaluator } : {}),
     // ask 的白话影响卡：humanizer 只在装配层引用，guard.mjs 保持 core/vault-only 依赖白名单。
-    humanizeAsk: (verdict) => formatImpactCardText(buildImpactCard(verdict)),
+    humanizeAsk: (verdict) => {
+      const card = buildImpactCard(verdict);
+      return { en: formatImpactCardText(card, 'en'), 'zh-CN': formatImpactCardText(card, 'zh') };
+    },
     onEvent,
     logger,
     interactiveAsk: options.interactiveAsk !== false,
@@ -628,7 +639,7 @@ export function applyGuardian(ctx, config = {}, options = {}) {
     runtime,
     toolNames: [...GUARDIAN_TOOL_NAMES],
     toolsError,
-    // Phase 3：面板与外部调用方需要的两个句柄（无配置存储 / 无 webServer 时为 null）。
+    // 面板与外部调用方需要的两个句柄（无配置存储 / 无 webServer 时为 null）。
     configStore: runtime.configStore,
     httpRoutes,
     ...(httpError ? { httpError } : {}),
@@ -637,7 +648,7 @@ export function applyGuardian(ctx, config = {}, options = {}) {
      * 逆序卸载。**幂等且返回值稳定**：重复调用返回第一次的结果，绝不返回 `undefined`。
      * 理由：`src/index.mjs` 的 `apply()` 把本方法挂到返回的 effect 函数上，调用方（含宿主与
      * 测试）会把它当「卸载报告」读；同一次卸载第二次读回 `undefined` 会让
-     * 「dispose 干不干净」变得不可判定（Phase 3 集成测试 P3-7 实测踩到）。
+     * 「dispose 干不干净」变得不可判定（集成测试实测踩到）。
      */
     dispose() {
       if (disposed) return disposeResult ?? [];

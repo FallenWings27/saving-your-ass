@@ -6,7 +6,9 @@
 
 **A safety net for full-access AI agents: a wrong command still cannot reach your drives, personal files, or credentials — with no OS sandbox lockouts and no script-review screens nobody can read.**
 
-> **Status**: stable `1.0.0` — see [CHANGELOG](CHANGELOG.md), which also lists what this release does not yet guarantee. Powered by **Mirai Engine**. Requires Node.js `>=20` and runs inside DSH; the exact host versions it targets are stated once, under [Quick start and configuration](#quick-start-and-configuration).
+> **Status**: stable `1.1.0` — see [CHANGELOG](CHANGELOG.md), which also lists what this release does not yet guarantee. Powered by **Mirai Engine**. Requires Node.js `>=20` and runs inside DSH on Windows; the exact host versions it targets are stated once, under [Quick start and configuration](#quick-start-and-configuration).
+
+> **Boundaries, up front.** **Windows only** — Linux and macOS are not supported, and the package will not install there. Saving Your Ass assumes a **trusted host**: you control DSH, the installed plugins, the guard's own files and configuration, and the machine, and the agent is honest but can make mistakes. It is built to catch accidental damage. It is **not** a defense against a deliberately hostile agent or host, so obfuscation and evasion tricks are out of scope by design. Details: [Known security boundaries](#known-security-boundaries).
 
 ### 30-second start
 
@@ -57,7 +59,7 @@ Physical deletion bypasses the recycle bin, so the plugin exposes three tools an
 - `guardian_restore({ entry_id, target_path? })` — restore an entry to its original path or an explicit target. Restore re-runs the full deny-zone, link, and filesystem checks; if the destination already exists it refuses to overwrite and suggests a conflict-free path.
 - `guardian_vault_list({ limit? })` — list recoverable entries and capacity usage.
 
-Retention is 7 days with a 5 GiB cap, cleaned oldest-first (FIFO). Traversal skips embedded links rather than following them, and skips entries currently being restored. All three defaults live in a single source (`vaultRetentionDays`, `vaultMaxSizeGb`, `vaultEnabled` in `cordis.patch.yml` and the config store); the Web panel can toggle the vault switch and adjust retention and the size cap, and changes take effect live without a restart. Turning the vault off only blocks moving **new** items in — `guardian_vault_list` and `guardian_restore` keep working so older entries remain recoverable.
+Retention is 7 days with a 5 GiB cap, cleaned oldest-first (FIFO). The vault is pruned automatically at startup, whenever the retention, size-cap, allowed-root or protected-root settings change, and after every successful `guardian_safe_delete` call; entries that exceed the cap are evicted oldest-first. Traversal skips embedded links rather than following them, and skips entries currently being restored. All three defaults live in a single source (`vaultRetentionDays`, `vaultMaxSizeGb`, `vaultEnabled` in `cordis.patch.yml` and the config store); the Web panel can toggle the vault switch and adjust retention and the size cap, and changes take effect live without a restart. Turning the vault off only blocks moving **new** items in — `guardian_vault_list` and `guardian_restore` keep working so older entries remain recoverable.
 
 ### 3. Plain-language impact cards
 
@@ -73,9 +75,9 @@ The preferred choice is the reversible **vault move**; decline-and-reroute and a
 
 #### Native one-time approval
 
-Starting with 1.0, when the DSH host provides its native approval service and the verdict is `ask`, the call asks the host through that service instead of failing closed, and the answer comes back from the host's own approval UI. This is on by default. An explicit `interactiveAsk: false` turns it off — an assembly-time option of the plugin instance, not a config field; see [Quick start and configuration](#quick-start-and-configuration). With no approval service, when the caller is a subagent, or in any mode other than `balanced`, the call is treated as not approved and denied.
+Starting with 1.0, when the DSH host provides its native approval service and the verdict is `ask`, the call asks the host through that service instead of failing closed, and the answer comes back from the host's own approval UI. The plain-language impact card is sent with the request as the localized `displayReason` (`en` / `zh-CN`), so the host approval UI shows the card instead of raw code. This is on by default. An explicit `interactiveAsk: false` turns it off — an assembly-time option of the plugin instance, not a config field; see [Quick start and configuration](#quick-start-and-configuration). With no approval service, when the caller is a subagent, or in any mode other than `balanced`, the call is treated as not approved and denied.
 
-**DSH access mode.** Selecting **Full access** sets the host approval policy to `never`. The host rejects Guardian’s interactive requests without showing a card.
+**DSH access mode.** Selecting **Full access** sets the host approval policy to `never`. The host does not show an approval card in that mode; Guardian rejects the call and appends the same plain-language impact card to the denial reason.
 
 A permit covers one `exec` and nothing else. It is stored in memory only, never persisted, and bound by SHA-256 to the arguments, cwd, environment, mode, policy inputs, and the ordered list of closure hashes. The synchronous guard re-evaluates the call and re-reads the closure bytes, then consumes the permit exactly once. A changed input, or a second call reusing the same permit, is denied. The approval layer never lets a user click substitute for scanning: over budget, dynamic targets, unreadable content, and scanner errors are never confirmable, so no card is offered for them at all.
 
@@ -108,7 +110,7 @@ Panel write requests are protected by host session cookies, cross-site origin ch
 
 ## Quick start and configuration
 
-Requirements, stated once. `engines.dsh` in `package.json` and all six `@deepseek-ai/dsh-*` peer dependencies accept the host range `>=0.2.2-rc.5 <0.4.0-0`. The full regression suite has passed on both DSH `0.2.2-rc.5` and DSH `0.3.0-rc.3`, and both are marked `verified` in `dsh.compatibility.dshReleases`. `engines` also declares Node.js `>=20`. On Windows, the candidate was verified against both kernels with Node.js `v24.24.0`; the rc.5 runtime itself requires Node.js `>=24.9`. Node.js 20 and 22 stay declared targets but were not re-run for this candidate, Linux x86_64 has not been run for it, and macOS is untested. There are no runtime dependencies beyond the modules that ship with Node, and peer dependencies are optional, supplied by the DSH host.
+Requirements, stated once. Saving Your Ass supports **Windows only**: `package.json` declares `os: ["win32"]`, and the policy layer refuses to construct a policy on any other platform. **Linux** is not a supported target today: ordinary Linux users and the community can handle their own setups, and Linux support can be added later if there is a need. **macOS** is explicitly out of scope because no macOS device is available for verification. `engines.dsh` in `package.json` and all six `@deepseek-ai/dsh-*` peer dependencies accept the host range `>=0.2.2-rc.5 <0.4.0-0`. The full regression suite has passed on both DSH `0.2.2-rc.5` and DSH `0.3.0-rc.3`, and both are marked `verified` in `dsh.compatibility.dshReleases`. `engines` also declares Node.js `>=20`. Version 1.1.0 was re-verified on Windows with Node.js `v24.24.0` against DSH `0.3.0-rc.3`; the rc.5 runtime itself requires Node.js `>=24.9`. Node.js 20 and 22 stay declared targets. There are no runtime dependencies beyond the modules that ship with Node, and peer dependencies are optional, supplied by the DSH host.
 
 `balanced` mode is the default, and baseline protection works with no configuration at all. Here is the config the package ships, unchanged:
 
@@ -147,7 +149,7 @@ No machine-specific path is required or embedded in the project.
 
 ### Upgrading, and rolling back
 
-An install that upgrades in place is meant to keep your existing configuration and your vault entries, and rolling back from the candidate to 0.1.0 is meant to still recover the entries the candidate wrote. **This is the design intent for 1.0, not a measured result: the upgrade and rollback rehearsal has not been run for this candidate yet; it is the q1 acceptance step.** Until it is recorded, treat any 0.1.0 install you care about as needing a backup of `<DSH_HOME>/guardian-vault` and your host config before you upgrade, the same precaution the vault location above already calls for.
+An install that upgrades in place keeps your existing configuration and your vault entries. The upgrade from 0.1.0 to the 1.0 release candidate and the rollback back to 0.1.0 were rehearsed on Windows: configuration and vault entries were byte-identical before and after, and entries written by the newer version stayed recoverable after rolling back. The rehearsal was not repeated for 1.1.0. Back up `<DSH_HOME>/guardian-vault` and your host config before any upgrade you care about, the same precaution the vault location above already calls for.
 
 ---
 
@@ -174,34 +176,39 @@ Known boundaries: this is not OS kernel isolation or antivirus software, it does
 
 ### Known security boundaries
 
-This section states exactly what the plugin guards on the host-tool surface. The list reflects behavior introduced in 1.0.0 and is not a claim that anything has been published yet.
+This section states exactly what the plugin guards on the host-tool surface. The list reflects behavior as of 1.1.0.
 
-- **Covered in 1.0.0**: filesystem write tools are scanned by the same guard, including `apply_patch` (its Add, Update, Delete, and Move to forms, plus the `*** End of File` marker), `read_image`, and `grep` / `glob` search tools. Delete and Move forms are routed through the reversible vault or the red-line checks rather than raw deletion.
+- **Trust assumption (read this first)**: the plugin assumes a trusted host environment — you control DSH, the installed plugins, the guard's own files and configuration, and the machine — and an agent that is honest but fallible. Anything that requires the host, another plugin, or the agent to work deliberately against the guard (obfuscated commands, routing through tools the guard does not cover, editing the guard or its configuration) is outside the threat model. Demonstrating such a bypass does not show a flaw in what this plugin promises.
+- **Windows only**: `package.json` declares `os: ["win32"]` and policy construction fails closed on any other platform. Linux and macOS are not supported.
+- **Covered**: filesystem write tools are scanned by the same guard, including `apply_patch` (its Add, Update, Delete, and Move to forms, plus the `*** End of File` marker), `read_image`, and `grep` / `glob` search tools; `terminal_send` (the PTY tool) is now inspected across the POSIX shell, PowerShell, and cmd families. Delete and Move forms are routed through the reversible vault or the red-line checks rather than raw deletion.
 - **`exec.host` is fail-closed**: `exec.host` targets a remote SSH host. Because Saving Your Ass protects only the local machine, any non-empty `exec.host` invocation is denied outright with a fail-closed verdict; remote-host commands are outside this plugin's guarantee.
-- **Not covered yet**: `terminal_send` (the PTY tool) is not guarded in 1.0.0. It is explicitly planned for the next version (1.1.0). Do not assume PTY sessions receive the same checks as the tools above.
+- **Shell scanning is effect-based, not an anti-obfuscation boundary**: static checks cover literal destructive commands (recursive deletes, disk/format/registry damage, destructive git), static write primitives (`truncate`, `tee`, `sed -i`, `cp /dev/null`) aimed at protected targets, git execution config keys (`alias.*` with a shell value, `core.pager`, `diff.external`, `core.hooksPath`, and related keys), and credential paths split across quoted fragments. `terminal_send` evaluates the POSIX shell, PowerShell, and cmd families and uses the strictest verdict.
+- **Deliberate obfuscation is out of scope**: the guard does **not** try to defeat an adversarial agent. Command-name deobfuscation (variable concatenation, wildcards, ANSI-C escapes, unknown variables in command position), dynamic `eval`, nested bodies in `find -exec` / `xargs` / `awk` / `ruby` / `perl` / `php -e`, and unresolved dynamic redirect targets are not blocked. These forms can be normal shell idioms, and an agent that is deliberately hostile can change the guard or use tools outside its surface anyway; if the host or agent is untrusted, this plugin is not a security boundary. It is meant to prevent accidental destructive operations by an honest but fallible agent.
+- **Not covered**: unknown third-party tools, MCP tools, and any tool not on the guarded surface are reported as `handled: false` and allowed. Do not assume they receive the same checks as the tools above.
+- **Command scanning is heuristic, not a sandbox.** The checks are static heuristics for common accidental mistakes. Commands passed through arbitrary interpreters, shell functions, aliases, or deliberately obfuscated forms may not be recognized. Treat this plugin as one layer of defence against mistakes, not as a guarantee against a deliberately malicious agent or host.
 
 ---
 
 ## Remaining limitations
 
-These are the open items for the `1.0.0-rc.1` candidate. Each one is written at the strength the project can currently demonstrate; none of them is a claim that the protection above does not work, and none of them is verified yet.
+These are the open items for this release. Each one is written at the strength the project can currently demonstrate; none of them is a claim that the protection above does not work.
 
-- **The native approval UI and its timing have not been exercised.** The approval path is pinned against the real Cordis `tools/pre-execute` and `tools.guard` seams, but no run has driven a real host's approval UI end to end, so the order in which the card renders, the user answers, and the guard re-evaluates is unverified (a2).
-- **Upgrading from 0.1.0 and rolling back have not been verified.** See [Upgrading, and rollback](#upgrading-and-rolling-back) above; the rehearsal is the q1 acceptance step.
-- **The full suite has not been run on Linux for this candidate.** It passed on Windows with Node.js `v24.24.0` against both DSH `0.2.2-rc.5` and DSH `0.3.0-rc.3`; Node 20 and Node 22 remain supported targets but were not re-run, and Linux full-suite and packaging acceptance are outstanding.
+- **The native approval UI and its timing have not been exercised.** The approval path is pinned against the real Cordis `tools/pre-execute` and `tools.guard` seams, but no run has driven a real host's approval UI end to end, so the order in which the card renders, the user answers, and the guard re-evaluates is unverified.
+- **The upgrade and rollback rehearsal was not repeated for 1.1.0.** It was run for the 1.0 release candidate; see [Upgrading, and rolling back](#upgrading-and-rolling-back) above.
+- **Windows only.** Linux is not a supported target today: ordinary Linux users and the community can handle their own setups, and Linux support can be added later if there is a need. macOS is explicitly out of scope because no macOS device is available for verification. `package.json` declares `os: ["win32"]` and policy construction fails closed on other platforms.
 - **Two external substitutions are outside the guarantee.** If the `tools/execute` wrapper replaces the request body after the guard has run, or if the file or environment changes on disk between the moment approval is granted and the moment the call executes, nothing above prevents it. The guarantee covers what could be checked at decision time, not what happens after it.
 
 ---
 
 ## Verification & Tests
 
-The full regression suite (61 test files, 1,395 cases) is maintained in the upstream development repository and is not shipped inside the release distribution (neither the npm tarball nor this release repository includes `test/`), so running `npm test` inside an installed package directory will report a missing `test/run-all.mjs`. This candidate (`1.0.0-rc.1`) was tested on Windows with Node.js `v24.24.0` against both DSH `0.2.2-rc.5` and DSH `0.3.0-rc.3`: the full suite reported 1,395 passes, 0 failures, and 0 skipped on each kernel, and the four-file release check reported 35 passes and 0 failures on each. A bare full-suite run without `DSH_GUARDIAN_RUNTIME_ROOT` reported 1,392 passes, 0 failures, and 3 explicit skips for environment-dependent cases (its four-file release check reported 33 passes, 0 failures, and 2 skipped). The Linux x86_64 run and the Node.js 20 / 22 re-run are still outstanding — see “Remaining limitations”.
+The full regression suite (62 test files, 1,417 cases) is maintained in the development repository and is not shipped inside the release distribution (neither the npm tarball nor this release repository includes the tests), so `npm test` does not work inside an installed package directory. Version 1.1.0 was tested on Windows with Node.js `v24.24.0`: against a DSH `0.3.0-rc.3` runtime the full suite reported 1,417 passes, 0 failures, and 0 skipped; a bare run without a DSH runtime reported 1,414 passes, 0 failures, and 3 explicit skips for environment-dependent cases.
 
 ---
 
 ## Relationship with Mirai Free
 
-Saving Your Ass and Mirai Free are complementary: Mirai Free covers workspace-scoped write limits and destructive-Git guards for managed sessions, while Saving Your Ass supplies the broader full-access safety net described above. To be accepted together in an isolated install, this complementarity is verified with the `1.0.0` candidate.
+Saving Your Ass and Mirai Free are complementary: Mirai Free covers workspace-scoped write limits and destructive-Git guards for managed sessions, while Saving Your Ass supplies the broader full-access safety net described above. To be accepted together in an isolated install, this complementarity is verified with the `1.0.0` release.
 
 ---
 

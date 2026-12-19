@@ -30,7 +30,7 @@
 //   observe   只观测不拦：findings 与 `originalAction`（真实裁决）照常产出，但对外统一 allow。
 //
 // 档位常量与 `src/index.mjs` 的 `GUARDIAN_MODES` 必须一致；本文件**刻意不 import 入口**（core → entry
-// 的反向依赖会在 Phase 1 装配时变成循环导入），改由 `test/evaluate.test.mjs` 的一致性守卫强制两边同源。
+// 的反向依赖会在装配时变成循环导入），改由一致性测试强制两边同源。
 
 
 import {
@@ -130,11 +130,13 @@ export const SHELL_TOOL_LANGS = Object.freeze({
   run_command: 'posix',
   execute_command: 'posix',
   shell: 'posix',
+  // 持久终端输入：会话可能是 POSIX / PowerShell / cmd 任一语族，由 analyzeTerminalCommand 三族同扫。
+  terminal_send: 'posix',
 });
 
 /** shell 工具实参里可能装着命令行的键（按优先级；大小写混用是各家工具的真实形态）。 */
 const SHELL_COMMAND_ARGUMENT_KEYS = Object.freeze([
-  'command', 'cmd', 'commandLine', 'command_line', 'script', 'shellCommand', 'input',
+  'command', 'cmd', 'commandLine', 'command_line', 'script', 'shellCommand', 'input', 'text',
 ]);
 
 /** 物理删除类 finding 的规则 id（闭集：这些规则的目标由本文件按 `policy` 重新分级）。 */
@@ -857,7 +859,7 @@ export function createEvaluator(options = {}) {
     maxFiles: Number.isFinite(options.maxScriptFiles) ? options.maxScriptFiles : DEFAULT_SCRIPT_MAX_FILES,
     maxStaticFiles: Number.isFinite(options.maxStaticScriptFiles) ? options.maxStaticScriptFiles : MAX_STATIC_CLOSURE_FILES,
   };
-  // 脚本文件里的 ESM 静态 import 默认跟进闭包（C-001，与 HostSafe 同口径）；模块图单独按 MAX_STATIC_CLOSURE_FILES 限量，超限送审。
+  // 脚本文件里的 ESM 静态 import 默认跟进闭包（与 HostSafe 同口径）；模块图单独按 MAX_STATIC_CLOSURE_FILES 限量，超限送审。
   const followStaticImports = options.followStaticImports !== false;
   const base = { mode, policy, processGuard, gitGuard, fsGuard, fsApi, now, limits, customAnalyzers, trustedWorkspaceScripts, followStaticImports };
 
@@ -993,6 +995,37 @@ export function createEvaluator(options = {}) {
     return finalize(acc, { mode: ctx.mode, kind: 'file', startedAt, now: ctx.now, handled: true, scan: null });
   }
 
+  /**
+   * 持久终端输入（`terminal_send`）不知道会话当前是 POSIX / PowerShell / cmd 哪一族。
+   * 三族各扫一遍并按最严裁决合并：静态内容在任何一族能确定的硬风险都要拦住。
+   * 不做主语族推测，也不再为去混淆/嵌套解析的跨族噪声保留特判。
+   */
+  function analyzeTerminalCommand(command, overrides) {
+    const results = ['posix', 'powershell', 'cmd'].map((lang) => analyzeCommand(command, { ...overrides, lang }));
+    let strictest = results[0];
+    for (const result of results) {
+      if (ACTION_RANK[result.action] > ACTION_RANK[strictest.action]) strictest = result;
+    }
+    const findings = mergeFindings(results.flatMap((result) => result.findings ?? []));
+    const targetMap = new Map();
+    for (const result of results) {
+      for (const target of result.targets ?? []) {
+        const key = `${target.role ?? ''}|${target.path ?? ''}|${target.zone ?? ''}`;
+        if (!targetMap.has(key)) targetMap.set(key, target);
+      }
+    }
+    const redirectHints = uniqueStrings(results.flatMap((result) => result.redirectHints ?? []));
+    const reasons = uniqueStrings(results.flatMap((result) => result.stats?.reasons ?? []));
+    return {
+      ...strictest,
+      findings,
+      targets: [...targetMap.values()],
+      redirectHint: redirectHints[0] ?? '',
+      redirectHints,
+      stats: { ...strictest.stats, findings: findings.length, reasons },
+    };
+  }
+
   function analyzeToolCall(exec, overrides) {
     const record = exec !== null && typeof exec === 'object' ? exec : {};
     const toolName = toolNameOf(record);
@@ -1006,6 +1039,9 @@ export function createEvaluator(options = {}) {
       const effectiveCwd = argWorkdir !== null
         ? (baseCwd ? resolveCommandTarget(argWorkdir, base.policy, baseCwd) : argWorkdir)
         : baseCwd;
+      if (asString(toolName).trim().toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '') === 'terminal_send') {
+        return analyzeTerminalCommand(commandTextOf(args), { ...(overrides ?? {}), cwd: effectiveCwd });
+      }
       return analyzeCommand(commandTextOf(args), { ...(overrides ?? {}), lang, cwd: effectiveCwd });
     }
     // 原生文件工具：工具名归一表只在 `fs-guard` 有一份，这里只问「是不是它的人」

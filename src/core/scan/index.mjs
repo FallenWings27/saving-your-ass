@@ -51,6 +51,10 @@ import { scanCredentialText } from './credentials.mjs';
 
 import { extractProcessTargets, scanProcessRemote } from './process-remote.mjs';
 import { scanR5Bypass } from './shell-r5-bypass.mjs';
+import { scanShellEvasion } from './shell-evasion.mjs';
+
+/** 内联正文由外层 finding 携带、需要按真实语言递归的规则（两层共用同一份闭集）。 */
+const INLINE_BODY_RULE_IDS = Object.freeze(['interpreter-inline-code', 'shell-nested-exec']);
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 0. 预算与上限
@@ -318,10 +322,15 @@ function inlineBodiesOfShell(text, lang, findings) {
   }
   // ③ 解释器内联体：`node -e '…'` / `python -c '…'` / `bash -c '…'`
   for (const finding of findings) {
-    if (finding.ruleId !== 'interpreter-inline-code') continue;
+    if (!INLINE_BODY_RULE_IDS.includes(finding.ruleId)) continue;
     const meta = finding.meta ?? {};
     if (typeof meta.inlineBody !== 'string' || meta.inlineBody.length === 0) continue;
-    out.push({ text: meta.inlineBody, lang: typeof meta.inlineLang === 'string' ? meta.inlineLang : null, line: finding.line, via: 'interpreter-inline' });
+    out.push({
+      text: meta.inlineBody,
+      lang: typeof meta.inlineLang === 'string' ? meta.inlineLang : null,
+      line: finding.line,
+      via: finding.ruleId === 'shell-nested-exec' ? 'shell-nested' : 'interpreter-inline',
+    });
   }
   return out;
 }
@@ -349,7 +358,7 @@ function escalateInlineBodyRisk(findings, bodyText) {
   const rankOf = (severity) => FINDING_SEVERITIES.indexOf(severity);
   for (let index = 0; index < findings.length; index += 1) {
     const finding = findings[index];
-    if (finding.ruleId !== 'interpreter-inline-code' || finding.dynamic === true) continue;
+    if (!INLINE_BODY_RULE_IDS.includes(finding.ruleId) || finding.dynamic === true) continue;
     if (finding.meta?.inlineBody !== bodyText) continue;
     // 已经到 high 及以上：**继续看下一条**，不是结束整个循环
     if (rankOf(finding.severity) >= rankOf('high')) continue;
@@ -484,6 +493,8 @@ function scanRecursive(text, langHint, state, options) {
   // R-5 前四类绕过（.NET/CIM、全限定名与间接调用、搬走建链、wsl/perl 跨解释器）：
   // 纯扫描子模块，只往 findings 里加发现；判档仍由 evaluate 的 policy 通道完成。
   findings.push(...scanR5Bypass(source, lang, { existing: findings, cwd: options.cwd }));
+  // 命令名混淆 / 写入旁路 / 包装器与其它解释器里的嵌套正文（严重度仍走 classifyTarget / 递归通道）。
+  findings.push(...scanShellEvasion(source, lang));
   // 凭据扫描独立于语言族：读凭据 / 外发 / 云同步泄漏在哪一族 shell 里都可能发生
   findings.push(...scanCredentialText(source, { lang: SCANNABLE_LANGS.has(lang) ? lang : 'posix' }));
   // 进程 / 电源 / 计划任务 / 远端：只对 shell 族有意义（node/python 源码由各自模块处理）

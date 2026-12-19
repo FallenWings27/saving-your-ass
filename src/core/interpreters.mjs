@@ -1,13 +1,13 @@
 // src/core/interpreters.mjs — **解释器成交互名单的唯一事实源**（版本化别名 / 语言标签 / 内联与带值旗标）。
 //
-// 为什么要有这个文件（sya10 冷读 P1 实测）：
+// 为什么要有这个文件：
 //   带版本号的解释器名（`python3.12` / `node18`）原先在三个地方各有一份名单：
 //     ① `scan/shell-commands.mjs` 的 `INTERPRETERS`（决定「是不是解释器跑脚本」）
 //     ② `scan/shell-split.mjs` 的 `INTERPRETER_LANG`（决定 heredoc / `-c` 正文的目标语言）
 //     ③ `evaluate-scripts.mjs` 的 `PLAIN_ROOTED_INVOCATION` 正则（决定「缺失脚本良性化」这条窄豁免）
 //   ①只认精确名 ⇒ `python3.12 ./f.mjs` 不进脚本闭包（实测 members=0），「要执行的字节没被审」。
 //   三份名单还会各自漂移：加一个版本号要记得改三处，漏一处就静默退回旧行为。
-//   现在三处**都只引用本模块**，名单只此一份（结构断言见 `test/scan-interpreters.test.mjs`）。
+//   现在三处**都只引用本模块**，名单只此一份（有结构断言测试）。
 //
 // 导出面（有意保持很小）：
 //   · `INTERPRETER_PROFILES`  — 精确名 → `{lang, inline, inlineSubcommands?, scriptSubcommands?, valueFlags?, restAsBody?}`
@@ -48,7 +48,7 @@ const POSIX_SHELL_VALUE_FLAGS = Object.freeze(['-o', '+o']);
  *
  * `benignMissingEligible: true` = 该档案具备 §3.5 窄豁免资格（`script-missing-benign`，见
  * `evaluate-scripts.mjs` 的 `eligibleBenignMissing`）；**缺省即无资格**（fail-closed），故本文件
- * 不另设「合格名单」集合——档案字段是资格的唯一事实源，逐条样本表在 `test/scan-interpreters.test.mjs`。
+ * 不另设「合格名单」集合——档案字段是资格的唯一事实源，逐条样本表在配套测试中。
  *
  * 资格是**历史资格的逐条抄录**，不是对解释器安全性的判断：main `26f3f02` 的豁免正则
  * `^(?:(?:bash|sh|zsh|dash|ksh|ash|python(?:3)?|python3\.\d+|node|pwsh|powershell)\s+)?…`
@@ -90,7 +90,7 @@ export const INTERPRETER_PROFILES = Object.freeze({
 /**
  * 带版本号的解释器**族（闭集）**：族名 → 允许的版本尾巴形态。
  *
- * 为什么是「族 + 形态」而不是一份版本号清单（这是被总监实测推翻过一次才改的）：
+ * 为什么是「族 + 形态」而不是一份版本号清单（版本号清单曾被实测推翻，故改为按族与形态判定）：
  *   写死 `['3.11','3.12','3.13']` 这种白名单，会让**未来正常发布的新版本**（`python3.14`、`python3.15`…）
  *   静默退回「不认识 ⇒ 不进闭包 ⇒ members=0」，也就是把「守卫默认放行未知版本」写成了规则。
  *   守卫的方向必须是「不认识的名字按原判处理，认识的名字进被审路径」，而版本号本身是**开放集**；

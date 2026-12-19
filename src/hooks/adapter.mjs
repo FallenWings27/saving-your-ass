@@ -59,7 +59,7 @@ import {
 import { redactText } from '../core/redact.mjs';
 import { buildImpactCard, formatImpactCardText } from '../humanizer/index.mjs';
 
-// 兼容既有导出形状：`test/hooks.test.mjs` 与下游从 adapter 取这两个名字。
+// 兼容既有导出形状：测试与下游从 adapter 取这两个名字。
 export { MAX_APPLY_PATCH_ENTRIES, parseApplyPatch };
 
 // ── 0. 常量 ────────────────────────────────────────────
@@ -144,7 +144,7 @@ const SHELL_TOOL_LANGS = Object.freeze({
  * 文件类工具名 → `read` / `write` / `edit`（宿主工具名形态的适配表）。
  *
  * ⚠️ 这里的**权威表**是 `../core/fs-guard.mjs` 的 `FILE_TOOL_ALIASES`；本文件按依赖面收窄要求不 import 它，
- * 只列宿主文档里出现的名字。`test/hooks.test.mjs` 用 fs-guard 的权威表交叉校验本表，
+ * 只列宿主文档里出现的名字。测试用 fs-guard 的权威表交叉校验本表，
  * 两边一旦漂移测试立刻变红（防第二份同义逻辑长期分叉）。
  */
 export const FILE_TOOL_KINDS = Object.freeze({

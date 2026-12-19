@@ -93,7 +93,7 @@ export function normalizeTrustedWorkspaceScripts(rawList, policy) {
     if (hasNtfsAlternateDataStream(raw, platform)) continue;
     // 受信任脚本名单是**安全白名单**：冒号后缀（NTFS ADS 形态）在**所有平台**一律拒。
     // Windows 上由 hasNtfsAlternateDataStream 拦下；Linux 上冒号是合法文件名字符，
-    // 若只在 Windows 拒，同一份配置在 Linux 会被接受成一条受信任脚本（q3 实测 badEntries 1 vs 0）。
+    // 若只在 Windows 拒，同一份配置在 Linux 会被接受成一条受信任脚本（实测 badEntries 1 vs 0）。
     if (/:[^\/]/.test(raw.replace(/^[A-Za-z]:/, ''))) continue;
     let resolved;
     try {
@@ -518,7 +518,7 @@ function matchingParen(masked, open) {
 /**
  * ESM 静态 `import` / `export … from` 引入的本地模块（只认相对或带根路径、且带脚本扩展名）。
  *
- * 起因（2026-11-29 案例 C-001，见 `docs/CASE-STUDIES.md`）：测试文件经静态 `import` 引入的清理助手里
+ * 起因（2026-11-29 实际事故）：测试文件经静态 `import` 引入的清理助手里
  * 有变量目标的递归删除；闭包只收 `require('./x.js')` / `import('./x.mjs')` 这类调用形态，
  * 于是 `node x.test.mjs` 与 `node -e "import('./x.test.mjs')"` 都只读到测试文件本身，助手整份漏扫。
  */
@@ -622,7 +622,7 @@ export function directScriptPathsOf(text, lang = 'posix', options = {}) {
     }
     // ESM 静态引入只在 `options.staticImports` 时跟进：内联正文恒开（与字面量 `import()` 同口径）；
     // 脚本文件由评估器选项 `followStaticImports` 决定——默认关，因为真实 ESM 入口的本地 import 图
-    // 普遍超过闭包文件数预算（16），默认开会把大量正常 `node x.mjs` 误拒（实测见 docs/CASE-STUDIES.md C-001）。
+    // 普遍超过闭包文件数预算（16），默认开会把大量正常 `node x.mjs` 误拒（实测）。
     const staticRefs = options?.staticImports === true ? staticModuleRefs(asString(text), branch.source) : [];
     for (const ref of [...literalScriptRefs(asString(text), branch.source), ...staticRefs]) {
       // 非字面量动态加载只在 `options.dynamicLoads` 时产出（内联正文）；脚本文件里的
@@ -730,7 +730,7 @@ export function scriptSeedsOf(scan, text, lang, cwdByLine, options = {}) {
     const inlineLang = meta.inlineLang ?? 'posix';
     const inlineContext = { text: meta.inlineBody, lang: inlineLang, cwd: cwdByLine.get(line) ?? null, root: false };
     // `dynamicLoads`：内联正文里 `import(p)` / `require(p)` 的目标不可见 ⇒ 记成 dynamic 种子，闭包折算
-    // `DYNAMIC_TARGET`（与 `node $X` 同档）。一行内联代码没有理由不把路径写成字面量（C-001 绕闸入口）。
+    // `DYNAMIC_TARGET`（与 `node $X` 同档）。一行内联代码没有理由不把路径写成字面量（上述事故的绕闸入口）。
     for (const entry of directScriptPathsOf(meta.inlineBody, inlineLang, { dynamicLoads: true, staticImports: true })) {
       if (entry.dynamic !== true && !isPlausibleScriptPath(entry.path)) continue;
       seeds.push({

@@ -404,7 +404,7 @@ function workspaceRunnerFindings(statement, lang, context, command, args) {
     return out;
   }
   // 注意写法：这里刻意**不**复用 `if (!context.expandScripts) return out;` 那个字面量。
-  // `test/scan-commands-node.test.mjs` 的负向验红按该字面量做 `String.replace`（只替换首次命中），
+  // 配套测试的负向验红按该字面量做 `String.replace`（只替换首次命中），
   // 一旦本文件出现第二份同形语句，替换会打在本函数上、单包分支仍保留展开能力，
   // 那条控制就从「验红」退化成「恒绿」。语义相同，字面量必须不同。
   if (context.expandScripts === false) return out;

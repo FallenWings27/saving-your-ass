@@ -1,4 +1,4 @@
-// src/core/policy.mjs — 跨平台路径策略与链接逃逸检测（零第三方运行依赖）。
+// src/core/policy.mjs — Windows 路径策略与链接逃逸检测（零第三方运行依赖）。
 //
 // 本文件是 Saving Your Ass 的**路径分类单一事实源**：fs-guard / vault（含 safe_delete 与
 // restore(target_path?) 的反向写禁区校验）/ evaluate 只消费这里的纯函数与分类结果。
@@ -54,11 +54,6 @@ const WINDOWS_SYSTEM_NAMES = Object.freeze([
   'system volume information', '$recycle.bin', 'recovery', 'perflogs',
 ]);
 
-const POSIX_SYSTEM_PREFIXES = Object.freeze([
-  '/etc', '/usr', '/bin', '/sbin', '/lib', '/lib64', '/system', '/library',
-  '/System', '/Library', '/boot', '/dev', '/proc', '/sys', '/var', '/opt',
-]);
-
 const PERSONAL_NAMES = Object.freeze([
   'desktop', 'documents', 'pictures', 'videos', 'music', 'downloads',
 ]);
@@ -66,20 +61,6 @@ const PERSONAL_NAMES = Object.freeze([
 const CLOUD_NAMES = Object.freeze([
   'onedrive', 'iclouddrive', 'dropbox', 'google drive', 'googledrive',
   'synology drive', 'onedrive - personal', 'onedrive - business',
-]);
-
-/**
- * 大小写敏感宿主的显式个人/云同步目录形态。
- *
- * 为什么必须有第二份清单：POSIX 家目录**区分大小写**，macOS/Linux 上的真实目录名是
- * `~/Documents`、`~/Desktop`、`~/OneDrive`，只保护小写形态会让这些目录落到"工作区外"而放行。
- * 两份清单语义不同（`PERSONAL_NAMES`/`CLOUD_NAMES` 是小写匹配键，本清单是磁盘上真实的大小写形态），
- * 故不合并；配对单测按固定基准锁住"每个名字恰好大小写两套形态、且不出现清单外名字"，防止清单漂移。
- */
-const POSIX_CASE_VARIANTS = Object.freeze([
-  'Desktop', 'Documents', 'Pictures', 'Videos', 'Music', 'Downloads',
-  'OneDrive', 'iCloudDrive', 'Dropbox', 'GoogleDrive', 'Google Drive',
-  'Synology Drive', 'OneDrive - Personal', 'OneDrive - Business',
 ]);
 
 const DSH_CORE_NAMES = Object.freeze([
@@ -99,6 +80,15 @@ const INBOUND_SKIP_NAME = /^(chrome|edge)-/i;
 
 function pathApi(platform) {
   return platform === 'win32' ? win32 : posix;
+}
+
+const SUPPORTED_PLATFORM = 'win32';
+
+/** Saving Your Ass 只支持 Windows；非 Windows 平台在策略构建处显式失败，绝不静默降级保护。 */
+function assertSupportedPlatform(platform) {
+  if (platform !== SUPPORTED_PLATFORM) {
+    throw new Error(`[dsh-guardian] 仅支持 Windows（win32），当前平台 ${platform} 不受支持`);
+  }
 }
 
 function asString(value) {
@@ -425,50 +415,43 @@ function uniquePaths(values, platform) {
 
 /** 系统目录硬拒根（不含盘符根，盘符根由 isFilesystemRoot 单判）。 */
 export function defaultSystemRoots({ env = process.env, platform = process.platform, home = homedir() } = {}) {
-  if (platform === 'win32') {
-    const roots = [];
-    const systemRoot = env.SystemRoot ?? env.windir;
-    if (typeof systemRoot === 'string' && systemRoot.length > 0) {
-      roots.push(systemRoot, pathApi(platform).join(systemRoot, 'System32'));
-    }
-    // 环境变量键名是权威来源（Program Files 等带空格/括号的目录名无法从键名机械推导）。
-    for (const key of ['ProgramFiles', 'ProgramFiles(x86)', 'ProgramData', 'CommonProgramFiles', 'CommonProgramFiles(x86)']) {
-      const fromEnv = env[key];
-      if (typeof fromEnv === 'string' && fromEnv.length > 0) roots.push(fromEnv);
-    }
-    // AppData 是用户家目录的内部子目录（非致命），不进硬拒系统根：
-    // 否则 isSelfOrAncestor(home, AppData) 会把家目录本身误判为"AppData 的上级"。
-    // 环境变量未提供的系统目录名，按系统盘符兜底推导（覆盖 saver 环境）。
-    const drive = typeof env.SystemDrive === 'string' && env.SystemDrive.length > 0 ? env.SystemDrive : 'C:';
-    for (const name of WINDOWS_SYSTEM_NAMES) {
-      roots.push(pathApi(platform).join(drive, name));
-    }
-    return uniquePaths(roots, platform);
+  assertSupportedPlatform(platform);
+  const roots = [];
+  const systemRoot = env.SystemRoot ?? env.windir;
+  if (typeof systemRoot === 'string' && systemRoot.length > 0) {
+    roots.push(systemRoot, pathApi(platform).join(systemRoot, 'System32'));
   }
-  return uniquePaths([...POSIX_SYSTEM_PREFIXES, '/home', '/Users'], platform);
+  // 环境变量键名是权威来源（Program Files 等带空格/括号的目录名无法从键名机械推导）。
+  for (const key of ['ProgramFiles', 'ProgramFiles(x86)', 'ProgramData', 'CommonProgramFiles', 'CommonProgramFiles(x86)']) {
+    const fromEnv = env[key];
+    if (typeof fromEnv === 'string' && fromEnv.length > 0) roots.push(fromEnv);
+  }
+  // AppData 是用户家目录的内部子目录（非致命），不进硬拒系统根：
+  // 否则 isSelfOrAncestor(home, AppData) 会把家目录本身误判为"AppData 的上级"。
+  // 环境变量未提供的系统目录名，按系统盘符兜底推导（覆盖 saver 环境）。
+  const drive = typeof env.SystemDrive === 'string' && env.SystemDrive.length > 0 ? env.SystemDrive : 'C:';
+  for (const name of WINDOWS_SYSTEM_NAMES) {
+    roots.push(pathApi(platform).join(drive, name));
+  }
+  return uniquePaths(roots, platform);
 }
 
 /** 用户主目录本身（用户可显式覆盖 home/env 以便测试）。 */
 export function defaultHomeRoots({ env = process.env, platform = process.platform, home = homedir() } = {}) {
+  assertSupportedPlatform(platform);
   const roots = [home, ...envList(env, ['HOME', 'USERPROFILE'])];
-  if (platform === 'win32') {
-    const drive = typeof env.SystemDrive === 'string' && env.SystemDrive.length > 0 ? env.SystemDrive : 'C:';
-    roots.push(pathApi(platform).join(drive, 'Users'));
-  }
+  const drive = typeof env.SystemDrive === 'string' && env.SystemDrive.length > 0 ? env.SystemDrive : 'C:';
+  roots.push(pathApi(platform).join(drive, 'Users'));
   return uniquePaths(roots, platform);
 }
 
 /** 个人核心目录：标准名 + 枚举到的云同步目录（云盘根目录本身与其顶层内容均受保护）。 */
 export function defaultPersonalRoots({ env = process.env, platform = process.platform, home = homedir() } = {}) {
+  assertSupportedPlatform(platform);
   const api = pathApi(platform);
   const roots = [];
   for (const name of PERSONAL_NAMES) roots.push(api.join(home, name));
   for (const name of CLOUD_NAMES) roots.push(api.join(home, name));
-  // 大小写敏感宿主：磁盘上的真实目录名是首字母大写（`~/Documents`、`~/OneDrive`），
-  // 只登记小写形态会把它们漏成"工作区外"。win32 比较时已折叠大小写，无需重复登记。
-  if (platform !== 'win32') {
-    for (const name of POSIX_CASE_VARIANTS) roots.push(api.join(home, name));
-  }
   // 云盘可能因地区/语言安装到带品牌前缀的目录：从环境变量与家目录一级子项中枚举。
   const cloudHints = envList(env, ['OneDrive', 'OneDriveConsumer', 'OneDriveBusiness', 'iCloudDrive', 'Dropbox', 'GoogleDrive']);
   const detected = [];
@@ -485,6 +468,7 @@ export function defaultPersonalRoots({ env = process.env, platform = process.pla
 
 /** DSH 命脉（自身及内部均硬拒）。 */
 export function defaultDshCorePaths({ env = process.env, platform = process.platform, home = homedir() } = {}) {
+  assertSupportedPlatform(platform);
   const api = pathApi(platform);
   const dshHome = typeof env.DSH_HOME === 'string' && env.DSH_HOME.trim().length > 0 ? env.DSH_HOME.trim() : api.join(home, '.dsh');
   const roots = [dshHome];
@@ -502,6 +486,7 @@ export const CACHE_DIRECTORY_NAMES = Object.freeze([...CACHE_NAMES]);
  */
 export function createPolicy(options = {}) {
   const platform = options.platform ?? process.platform;
+  assertSupportedPlatform(platform);
   const env = options.env ?? process.env;
   // 宿主可能把 8.3 短名直接当工作区/临时根传进来（Windows CI 的 `C:\Users\RUNNER~1\...`）。
   // 这些根必须先展开再派生任何比较根，否则同一个目录的短名形态与长名形态会被判成"不在工作区"。
@@ -821,7 +806,7 @@ export function classifyPath(target, policy, opts = {}) {
 
   const systemRoot = firstAtOrInside(normalizedPath, activePolicy.systemRoots, platform);
   if (systemRoot !== null) {
-    return denyResult(activePolicy, normalizedPath, REASONS.SYSTEM_DIRECTORY, `目标是系统目录 ${systemRoot} 本身或其上级`, base);
+    return denyResult(activePolicy, normalizedPath, REASONS.SYSTEM_DIRECTORY, `目标是系统目录 ${systemRoot} 本身或其内部`, base);
   }
   const homeRoot = firstSelfOrAncestor(normalizedPath, activePolicy.homeRoots, platform);
   if (homeRoot !== null) {
@@ -842,7 +827,7 @@ export function classifyPath(target, policy, opts = {}) {
   }
   const protectedRoot = firstAtOrInside(normalizedPath, activePolicy.protectedRoots, platform);
   if (protectedRoot !== null) {
-    return denyResult(activePolicy, normalizedPath, REASONS.PROTECTED_ROOT, `目标是自定义受保护根 ${protectedRoot} 本身或其上级`, base);
+    return denyResult(activePolicy, normalizedPath, REASONS.PROTECTED_ROOT, `目标是自定义受保护根 ${protectedRoot} 本身或其内部`, base);
   }
 
   const linkInfo = firstLinkInChain(native, { platform, policy: activePolicy, ...opts.fsApi });
